@@ -61,8 +61,18 @@ public final class RtsCameraMath {
         return y;
     }
 
+    /**
+     * Yaw is deliberately left unbounded. The camera entity interpolates between its previous and its
+     * current rotation, so a wrap from 359 to 0 would make that interpolation sweep the long way round
+     * and the view would snap through a full turn.
+     */
     public static double rotate(double yawDegrees, double deltaPixels, double degreesPerPixel) {
-        return normalizeYaw(yawDegrees + deltaPixels * degreesPerPixel);
+        return yawDegrees + deltaPixels * degreesPerPixel;
+    }
+
+    /** Plain interpolation, correct because the angles are never wrapped. */
+    public static double lerpAngle(double from, double to, double t) {
+        return from + (to - from) * t;
     }
 
     public static boolean withinRadius(double x, double z, double anchorX, double anchorZ, double radius) {

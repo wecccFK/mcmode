@@ -16,9 +16,12 @@ public final class RtsCameraMathTest {
         double[] idle = RtsCameraMath.pan(37, 0, 0); near(idle[0], 0); near(idle[1], 0);
         double[] strafing = RtsCameraMath.pan(0, 0, 1); near(strafing[0], -1); near(strafing[1], 0);
 
-        // Yaw stays in [0, 360) and wrapping does not accumulate.
+        // Yaw is continuous, so interpolation never sweeps the long way round.
         near(RtsCameraMath.normalizeYaw(-90), 270); near(RtsCameraMath.normalizeYaw(450), 90); near(RtsCameraMath.normalizeYaw(360), 0);
-        near(RtsCameraMath.rotate(350, 20, 0.3D), 356); near(RtsCameraMath.rotate(10, -100, 0.3D), 340);
+        near(RtsCameraMath.rotate(350, 20, 0.3D), 356); near(RtsCameraMath.rotate(10, -100, 0.3D), -20);
+        near(RtsCameraMath.rotate(355, 100, 0.3D), 385); near(RtsCameraMath.rotate(0, -1000, 0.3D), -300);
+        near(RtsCameraMath.lerpAngle(350, 370, 0.5D), 360); near(RtsCameraMath.lerpAngle(10, 10, 0.5D), 10);
+        near(RtsCameraMath.lerpAngle(-20, 20, 0.25D), -10);
 
         // Height is its own state: the wheel moves it multiplicatively, the keys linearly.
         near(RtsCameraMath.heightByWheel(16, 1, 1.15D, 8, 64), 16 / 1.15D);

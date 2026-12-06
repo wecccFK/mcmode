@@ -14,12 +14,6 @@ public final class ClientRegistration {
         GLFW.GLFW_KEY_N, "key.categories.blockworks");
     public static final KeyMapping PLAN = new KeyMapping("key.blockworks.plan", InputConstants.Type.KEYSYM,
         GLFW.GLFW_KEY_G, "key.categories.blockworks");
-    public static final KeyMapping PLAN_UP = new KeyMapping("key.blockworks.plan_up", InputConstants.Type.KEYSYM,
-        GLFW.GLFW_KEY_E, "key.categories.blockworks");
-    public static final KeyMapping PLAN_DOWN = new KeyMapping("key.blockworks.plan_down", InputConstants.Type.KEYSYM,
-        GLFW.GLFW_KEY_Q, "key.categories.blockworks");
     @SubscribeEvent
-    public static void register(RegisterKeyMappingsEvent event) {
-        event.register(OPEN); event.register(PLAN); event.register(PLAN_UP); event.register(PLAN_DOWN);
-    }
+    public static void register(RegisterKeyMappingsEvent event) { event.register(OPEN); event.register(PLAN); }
 }

@@ -2,6 +2,7 @@ package hk.arena.blockworks.client.rts;
 
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.player.Input;
 import net.minecraft.client.player.LocalPlayer;
@@ -21,6 +22,7 @@ import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.client.event.RenderHandEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import org.lwjgl.glfw.GLFW;
 
@@ -51,7 +53,7 @@ public final class RtsCameraController {
     private static CameraType savedType;
     private static double anchorX, anchorY, anchorZ;
     private static double camX, camY, camZ, prevX, prevY, prevZ;
-    private static float yaw, pitch;
+    private static float yaw, pitch, prevYaw, prevPitch;
     private static double height;
     private static float savedYaw, savedPitch;
     private static int lastHurtTime;
@@ -74,8 +76,8 @@ public final class RtsCameraController {
         anchorX = player.getX(); anchorY = player.getY(); anchorZ = player.getZ();
         savedYaw = player.getYRot(); savedPitch = player.getXRot();
         height = DEFAULT_HEIGHT;
-        yaw = (float) RtsCameraMath.normalizeYaw(savedYaw);
-        pitch = DEFAULT_PITCH;
+        yaw = prevYaw = (float) RtsCameraMath.normalizeYaw(savedYaw);
+        pitch = prevPitch = DEFAULT_PITCH;
         camX = prevX = anchorX;
         camZ = prevZ = anchorZ;
         camY = prevY = anchorY + height;
@@ -148,6 +150,10 @@ public final class RtsCameraController {
         player.setXRot(savedPitch);
         mc.mouseHandler.releaseMouse();
 
+        // Everything the renderer interpolates from is captured before this tick moves the camera.
+        prevX = camX; prevY = camY; prevZ = camZ;
+        prevYaw = yaw; prevPitch = pitch;
+
         // Middle drag rotates freely on both axes; pitch is no longer derived from the height.
         if (rotating) {
             double[] cursor = cursorPos(mc);
@@ -157,7 +163,6 @@ public final class RtsCameraController {
             lastCursorY = cursor[1];
         }
 
-        prevX = camX; prevY = camY; prevZ = camZ;
         double forwardInput = (mc.options.keyUp.isDown() ? 1 : 0) - (mc.options.keyDown.isDown() ? 1 : 0);
         double strafeInput = (mc.options.keyRight.isDown() ? 1 : 0) - (mc.options.keyLeft.isDown() ? 1 : 0);
         if (forwardInput != 0 || strafeInput != 0) {
@@ -169,9 +174,9 @@ public final class RtsCameraController {
             camX = moved[0]; camZ = moved[1];
         }
 
-        // Q and E travel straight up and down, at a rate that scales with the current height.
-        double verticalInput = (ClientRegistration.PLAN_UP.isDown() ? 1 : 0)
-            - (ClientRegistration.PLAN_DOWN.isDown() ? 1 : 0);
+        // Jump and sneak travel the camera straight up and down. Both are already neutralised for the
+        // body by the movement input handler, so nothing else reacts to them.
+        double verticalInput = (mc.options.keyJump.isDown() ? 1 : 0) - (mc.options.keyShift.isDown() ? 1 : 0);
         if (verticalInput != 0) {
             double step = Math.max(MIN_VERTICAL_SPEED, height * VERTICAL_SPEED_PER_BLOCK);
             height = RtsCameraMath.heightByStep(height, verticalInput * step, MIN_HEIGHT, MAX_HEIGHT);
@@ -188,6 +193,43 @@ public final class RtsCameraController {
             if (active) exit(mc, null); else enter(mc);
         }
         if (active) tick(mc);
+    }
+
+    /**
+     * Drains the vanilla key clicks before Minecraft acts on them. Planning must not open the
+     * inventory, drop items, swap the offhand, change the camera type or talk to the server, and
+     * those key mappings have no cancellable event of their own.
+     */
+    @SubscribeEvent
+    public static void onTickPre(ClientTickEvent.Pre event) {
+        if (!active) return;
+        Options options = Minecraft.getInstance().options;
+        options.keyInventory.consumeClick();
+        options.keyDrop.consumeClick();
+        options.keySwapOffhand.consumeClick();
+        options.keyChat.consumeClick();
+        options.keyCommand.consumeClick();
+        options.keySocialInteractions.consumeClick();
+        options.keyAdvancements.consumeClick();
+        options.keyPlayerList.consumeClick();
+        options.keyTogglePerspective.consumeClick();
+        options.keySmoothCamera.consumeClick();
+        options.keyAttack.consumeClick();
+        options.keyUse.consumeClick();
+        options.keyPickItem.consumeClick();
+    }
+
+    /**
+     * Owns the view angles outright. The camera entity still carries the rotation, but relying on the
+     * game's own interpolation is what made the view snap when the yaw crossed its wrap point.
+     */
+    @SubscribeEvent
+    public static void onCameraAngles(ViewportEvent.ComputeCameraAngles event) {
+        if (!active) return;
+        double t = event.getPartialTick();
+        event.setYaw((float) RtsCameraMath.lerpAngle(prevYaw, yaw, t));
+        event.setPitch((float) RtsCameraMath.lerpAngle(prevPitch, pitch, t));
+        event.setRoll(0.0F);
     }
 
     @SubscribeEvent
@@ -226,13 +268,16 @@ public final class RtsCameraController {
     public static void onScreenOpening(ScreenEvent.Opening event) {
         if (!active) return;
         Minecraft mc = Minecraft.getInstance();
-        if (escPressed && event.getNewScreen() instanceof PauseScreen) {
+        // Escape ends planning instead of pausing.
+        if (event.getNewScreen() instanceof PauseScreen) {
             event.setCanceled(true);
+            escPressed = false;
             exit(mc, null);
             return;
         }
-        // Any other screen ends planning; the camera must not outlive a GUI.
-        exit(mc, null);
+        // Nothing else may open while planning: the camera must not outlive a GUI, and a stray key
+        // such as the inventory binding must not kick the player out of the view.
+        event.setCanceled(true);
     }
 
     @SubscribeEvent
