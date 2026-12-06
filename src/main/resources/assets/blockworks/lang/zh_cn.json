@@ -10,5 +10,20 @@
   "blockworks.board.info": "§6[营造局] §f工程「%s」· 编号 %s · 可达范围 水平 %s / 垂直 %s 格。潜行右键两次解绑。",
   "blockworks.board.not_owner": "§c[营造局] 这块告示牌属于其他工程师，不能改动。",
   "blockworks.board.release_armed": "§e[营造局] 再次潜行右键确认解绑（%s 秒内有效）。",
-  "blockworks.board.released": "§6[营造局] §f工程「%s」已解绑，告示牌可重新立项。"
+  "blockworks.board.released": "§6[营造局] §f工程「%s」已解绑，告示牌可重新立项。",
+  "key.blockworks.projection_anchor": "投影：在此放置原点",
+  "key.blockworks.projection_clear": "投影：关闭",
+  "key.blockworks.projection_reload": "投影：按当前设计重建",
+  "key.blockworks.projection_layer_up": "投影：上一层",
+  "key.blockworks.projection_layer_down": "投影：下一层",
+  "key.blockworks.projection_all_layers": "投影：全部层 / 单层",
+  "key.blockworks.projection_show_finished": "投影：显示已建方块",
+  "key.blockworks.projection_next_incomplete": "投影：跳到未完成层",
+  "blockworks.projection.title": "世界投影 · 只读",
+  "blockworks.projection.hint": "[ ] 切层 · K 全部/单层 · L 显示已建 · J 跳未完成 · O 关闭",
+  "blockworks.projection.anchored": "§6[营造局] §f投影原点已放置。",
+  "blockworks.projection.cleared": "§6[营造局] §f投影已关闭。",
+  "blockworks.projection.reloaded": "§6[营造局] §f投影已按当前设计重建。",
+  "blockworks.projection.need_block": "§e[营造局] 请对准一个方块再放置投影原点。",
+  "blockworks.projection.nothing_left": "§6[营造局] §f可见范围内没有待建方块。"
 }

@@ -46,3 +46,10 @@ tasks.register('projectBindingTest', JavaExec) {
     mainClass = 'hk.arena.blockworks.project.ProjectBindingTest'
 }
 tasks.named('check') { dependsOn 'projectBindingTest' }
+// Projection comparison is engine independent; the same assertion harness covers it.
+tasks.register('projectionDiffTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'hk.arena.blockworks.client.projection.ProjectionDiffTest'
+}
+tasks.named('check') { dependsOn 'projectionDiffTest' }

@@ -10,5 +10,20 @@
   "blockworks.board.info": "§6[Blockworks] §fProject \"%s\" · %s · reach %s horizontal / %s vertical. Sneak and right-click twice to release.",
   "blockworks.board.not_owner": "§c[Blockworks] This board belongs to another engineer and cannot be changed.",
   "blockworks.board.release_armed": "§e[Blockworks] Sneak and right-click again to confirm the release (%s seconds).",
-  "blockworks.board.released": "§6[Blockworks] §fProject \"%s\" released. The board can be claimed again."
+  "blockworks.board.released": "§6[Blockworks] §fProject \"%s\" released. The board can be claimed again.",
+  "key.blockworks.projection_anchor": "Projection: place origin here",
+  "key.blockworks.projection_clear": "Projection: close",
+  "key.blockworks.projection_reload": "Projection: rebuild from current design",
+  "key.blockworks.projection_layer_up": "Projection: layer up",
+  "key.blockworks.projection_layer_down": "Projection: layer down",
+  "key.blockworks.projection_all_layers": "Projection: all layers / single layer",
+  "key.blockworks.projection_show_finished": "Projection: show finished blocks",
+  "key.blockworks.projection_next_incomplete": "Projection: jump to unfinished layer",
+  "blockworks.projection.title": "World projection · read only",
+  "blockworks.projection.hint": "[ ] layer · K all/single · L show finished · J jump · O close",
+  "blockworks.projection.anchored": "§6[Blockworks] §fProjection origin placed.",
+  "blockworks.projection.cleared": "§6[Blockworks] §fProjection closed.",
+  "blockworks.projection.reloaded": "§6[Blockworks] §fProjection rebuilt from the current design.",
+  "blockworks.projection.need_block": "§e[Blockworks] Look at a block before placing the projection origin.",
+  "blockworks.projection.nothing_left": "§6[Blockworks] §fNothing left to build in view."
 }
