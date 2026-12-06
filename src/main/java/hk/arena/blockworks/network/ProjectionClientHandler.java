@@ -1,5 +1,6 @@
 package hk.arena.blockworks.network;
 
+import hk.arena.blockworks.client.projection.PlanningSession;
 import hk.arena.blockworks.client.projection.SharedProjectionStore;
 import hk.arena.blockworks.shared.ProjectionPermissions;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -14,6 +15,7 @@ public final class ProjectionClientHandler {
             SharedProjectionStore.Entry entry = new SharedProjectionStore.Entry(payload.id(), payload.owner(),
                 payload.name(), payload.originX(), payload.originY(), payload.originZ());
             entry.mode = ProjectionPermissions.parse(payload.mode());
+            entry.members.addAll(payload.members());
             for (ProjectionPayloads.Cell cell : payload.cells()) {
                 entry.blocks.put(cell.pos().immutable(), cell.state());
             }

@@ -20,6 +20,7 @@ public final class SharedProjectionStore {
         public String name;
         public int originX, originY, originZ;
         public ProjectionPermissions.Mode mode = ProjectionPermissions.Mode.EVERYONE;
+        public final java.util.Set<UUID> members = new java.util.LinkedHashSet<>();
         public final Map<BlockPos, String> blocks = new LinkedHashMap<>();
 
         public Entry(UUID id, UUID owner, String name, int originX, int originY, int originZ) {

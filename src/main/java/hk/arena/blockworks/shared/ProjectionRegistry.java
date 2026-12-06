@@ -30,11 +30,12 @@ public final class ProjectionRegistry extends SavedData {
     /** Server-side lookup. Creates an empty registry the first time it is asked for. */
     public static ProjectionRegistry of(ServerLevel level) {
         DimensionDataStorage storage = level.getDataStorage();
+        // The third argument is the data-fix type; this data has no fixes, so null is correct.
         return storage.computeIfAbsent(new SavedData.Factory<>(ProjectionRegistry::new,
             ProjectionRegistry::load, null), FILE_NAME);
     }
 
-    public static ProjectionRegistry load(CompoundTag tag) {
+    public static ProjectionRegistry load(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         ProjectionRegistry registry = new ProjectionRegistry();
         ListTag list = tag.getList("projections", Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++) {
@@ -45,7 +46,7 @@ public final class ProjectionRegistry extends SavedData {
     }
 
     @Override
-    public CompoundTag save(CompoundTag tag) {
+    public CompoundTag save(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         ListTag list = new ListTag();
         for (SharedProjection projection : projections.values()) list.add(projection.save());
         tag.put("projections", list);
