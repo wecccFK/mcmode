@@ -144,6 +144,9 @@ public final class ProjectionPayloads {
                 return new Manage(id, mode, members, remove);
             });
 
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
     /** Asks the server for a new projection at a position. The server assigns the id and the owner. */
     public record Create(BlockPos origin, String name) implements CustomPacketPayload {
 
