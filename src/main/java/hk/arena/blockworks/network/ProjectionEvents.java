@@ -28,11 +28,25 @@ public final class ProjectionEvents {
             registrar.playToClient(ProjectionPayloads.Sync.TYPE, ProjectionPayloads.Sync.CODEC,
                 ProjectionClientHandler::onSync);
             // NeoForge refuses to register one payload type twice, so the payloads that travel in
-            // both directions are registered once through playBidirectional.
+            // both directions are registered once through playBidirectional. That overload takes a
+            // single handler, so the side is decided from the packet flow at runtime. Keeping the
+            // client handler behind the flow check also stops a dedicated server from loading it.
             registrar.playBidirectional(ProjectionPayloads.Edit.TYPE, ProjectionPayloads.Edit.CODEC,
-                ProjectionServerHandler::onEdit, ProjectionClientHandler::onEdit);
+                (payload, context) -> {
+                    if (context.flow().isClientbound()) {
+                        ProjectionClientHandler.onEdit(payload, context);
+                    } else {
+                        ProjectionServerHandler.onEdit(payload, context);
+                    }
+                });
             registrar.playBidirectional(ProjectionPayloads.Remove.TYPE, ProjectionPayloads.Remove.CODEC,
-                ProjectionServerHandler::onRemove, ProjectionClientHandler::onRemove);
+                (payload, context) -> {
+                    if (context.flow().isClientbound()) {
+                        ProjectionClientHandler.onRemove(payload, context);
+                    } else {
+                        ProjectionServerHandler.onRemove(payload, context);
+                    }
+                });
         }
     }
 
