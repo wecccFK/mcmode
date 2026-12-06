@@ -1,0 +1,5 @@
+{
+  "variants": {
+    "": { "model": "blockworks:block/notice_board" }
+  }
+}

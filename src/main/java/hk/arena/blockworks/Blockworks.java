@@ -21,6 +21,7 @@ public final class Blockworks {
     private static final String GUIDE_FLAG = "blockworks_guide_received_v1";
 
     public Blockworks(IEventBus modBus) {
+        ModContent.register(modBus);
         NeoForge.EVENT_BUS.addListener(Blockworks::onLogin);
         NeoForge.EVENT_BUS.addListener(Blockworks::onClone);
         NeoForge.EVENT_BUS.addListener(Blockworks::onCommands);

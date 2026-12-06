@@ -4,5 +4,11 @@
   "key.categories.blockworks": "Blockworks",
   "blockworks.rts.title": "Planning view · world untouched",
   "blockworks.rts.hint": "WASD pan · Space/Shift raise & lower · wheel height · middle-drag free look · Esc exit",
-  "blockworks.rts.exit_hurt": "Blockworks: your body was hurt, planning view closed."
+  "blockworks.rts.exit_hurt": "Blockworks: your body was hurt, planning view closed.",
+  "block.blockworks.notice_board": "Notice Board",
+  "blockworks.board.bound": "§6[Blockworks] §fProject \"%s\" registered as %s. Sneak and right-click twice to release it.",
+  "blockworks.board.info": "§6[Blockworks] §fProject \"%s\" · %s · reach %s horizontal / %s vertical. Sneak and right-click twice to release.",
+  "blockworks.board.not_owner": "§c[Blockworks] This board belongs to another engineer and cannot be changed.",
+  "blockworks.board.release_armed": "§e[Blockworks] Sneak and right-click again to confirm the release (%s seconds).",
+  "blockworks.board.released": "§6[Blockworks] §fProject \"%s\" released. The board can be claimed again."
 }

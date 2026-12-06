@@ -5,7 +5,7 @@ license="MIT"
 modId="blockworks"
 version="0.2.0-alpha.1"
 displayName="方块营造局 | Blockworks"
-description='''Layer-based blueprint editor, crisp dashboard, Chinese guidebook and experimental structure NBT exchange. RTS camera, world holograms and workers are not included.'''
+description='''Layer-based blueprint editor, crisp dashboard, Chinese guidebook, experimental structure NBT exchange, a limited client-side RTS planning camera and the notice board that anchors a project. World holograms and workers are not included yet.'''
 [[dependencies.blockworks]]
 modId="neoforge"
 type="required"

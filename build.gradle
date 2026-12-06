@@ -39,3 +39,10 @@ tasks.register('rtsCameraTest', JavaExec) {
     mainClass = 'hk.arena.blockworks.client.rts.RtsCameraMathTest'
 }
 tasks.named('check') { dependsOn 'rtsCameraTest' }
+// Ownership and scope rules for the notice board project; no game types, so it runs without a client.
+tasks.register('projectBindingTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'hk.arena.blockworks.project.ProjectBindingTest'
+}
+tasks.named('check') { dependsOn 'projectBindingTest' }

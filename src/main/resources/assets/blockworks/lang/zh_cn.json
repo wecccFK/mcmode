@@ -4,5 +4,11 @@
   "key.categories.blockworks": "方块营造局",
   "blockworks.rts.title": "规划视角 · 不修改世界",
   "blockworks.rts.hint": "WASD 平移 · 空格/Shift 升降 · 滚轮调高 · 中键拖动自由转动 · Esc 退出",
-  "blockworks.rts.exit_hurt": "营造局：本体受伤，已退出规划视角。"
+  "blockworks.rts.exit_hurt": "营造局：本体受伤，已退出规划视角。",
+  "block.blockworks.notice_board": "营造告示牌",
+  "blockworks.board.bound": "§6[营造局] §f工程「%s」已立项，编号 %s。潜行右键两次可解绑。",
+  "blockworks.board.info": "§6[营造局] §f工程「%s」· 编号 %s · 可达范围 水平 %s / 垂直 %s 格。潜行右键两次解绑。",
+  "blockworks.board.not_owner": "§c[营造局] 这块告示牌属于其他工程师，不能改动。",
+  "blockworks.board.release_armed": "§e[营造局] 再次潜行右键确认解绑（%s 秒内有效）。",
+  "blockworks.board.released": "§6[营造局] §f工程「%s」已解绑，告示牌可重新立项。"
 }
