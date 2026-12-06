@@ -15,12 +15,15 @@ final class RtsCameraOverlay {
 
     static void render(GuiGraphics graphics, Minecraft mc) {
         int x = 8, y = 8;
-        graphics.fill(x - 4, y - 4, x + 236, y + 44, PANEL);
+        graphics.fill(x - 4, y - 4, x + 236, y + 56, PANEL);
         graphics.drawString(mc.font, Component.translatable("blockworks.rts.title"), x, y, GOLD);
         graphics.drawString(mc.font, Component.translatable("blockworks.rts.hint"), x, y + 12, WHITE);
         graphics.drawString(mc.font, Component.literal(String.format(
-            "X %.1f  Y %.1f  Z %.1f  高 %.1f",
+            "X %.1f  Y %.1f  Z %.1f",
             RtsCameraController.cameraX(), RtsCameraController.cameraY(),
-            RtsCameraController.cameraZ(), RtsCameraController.heightAboveAnchor())), x, y + 24, TEAL);
+            RtsCameraController.cameraZ())), x, y + 24, TEAL);
+        graphics.drawString(mc.font, Component.literal(String.format(
+            "高 %.1f  俯仰 %.0f°",
+            RtsCameraController.heightAboveAnchor(), RtsCameraController.pitch())), x, y + 36, TEAL);
     }
 }

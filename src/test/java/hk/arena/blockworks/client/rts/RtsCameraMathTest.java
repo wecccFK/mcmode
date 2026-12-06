@@ -20,14 +20,25 @@ public final class RtsCameraMathTest {
         near(RtsCameraMath.normalizeYaw(-90), 270); near(RtsCameraMath.normalizeYaw(450), 90); near(RtsCameraMath.normalizeYaw(360), 0);
         near(RtsCameraMath.rotate(350, 20, 0.3D), 356); near(RtsCameraMath.rotate(10, -100, 0.3D), 340);
 
-        // Zoom clamps and wheel direction: scrolling up lowers the camera.
-        near(RtsCameraMath.zoomByWheel(0.5D, 1, 0.08D), 0.42D);
-        near(RtsCameraMath.zoomByWheel(0.02D, 1, 0.08D), 0); near(RtsCameraMath.zoomByWheel(0.99D, -1, 0.08D), 1);
-        near(RtsCameraMath.heightForZoom(0, 8, 64), 8); near(RtsCameraMath.heightForZoom(1, 8, 64), 64);
-        near(RtsCameraMath.heightForZoom(0.5D, 8, 64), Math.sqrt(8 * 64));
-        near(RtsCameraMath.heightForZoom(5, 8, 64), 64); near(RtsCameraMath.heightForZoom(-3, 8, 64), 8);
-        near(RtsCameraMath.pitchForZoom(0), 35); near(RtsCameraMath.pitchForZoom(1), 89);
-        check(RtsCameraMath.pitchForZoom(1) < 90);
+        // Height is its own state: the wheel moves it multiplicatively, the keys linearly.
+        near(RtsCameraMath.heightByWheel(16, 1, 1.15D, 8, 64), 16 / 1.15D);
+        check(RtsCameraMath.heightByWheel(16, -1, 1.15D, 8, 64) > 16);
+        near(RtsCameraMath.heightByWheel(8, 5, 1.15D, 8, 64), 8);
+        near(RtsCameraMath.heightByWheel(64, -5, 1.15D, 8, 64), 64);
+        near(RtsCameraMath.heightByWheel(30, 0, 1.15D, 8, 64), 30);
+        near(RtsCameraMath.heightByWheel(30, 1, 1.0D, 8, 64), 30);
+        near(RtsCameraMath.heightByStep(20, 2, 8, 64), 22);
+        near(RtsCameraMath.heightByStep(63, 5, 8, 64), 64);
+        near(RtsCameraMath.heightByStep(9, -5, 8, 64), 8);
+
+        // Pitch is free in both directions and stops short of the poles.
+        near(RtsCameraMath.pitchByDrag(55, 100, 0.3D), 85);
+        near(RtsCameraMath.pitchByDrag(0, 0, 0.3D), 0);
+        near(RtsCameraMath.pitchByDrag(85, 100, 0.3D), RtsCameraMath.MAX_PITCH);
+        near(RtsCameraMath.pitchByDrag(-85, -100, 0.3D), -RtsCameraMath.MAX_PITCH);
+        check(RtsCameraMath.pitchByDrag(0, 100000, 0.3D) < 90);
+        check(RtsCameraMath.pitchByDrag(0, -100000, 0.3D) > -90);
+        check(RtsCameraMath.pitchByDrag(-20, 100, 0.3D) > 0);
 
         // Radius and area limits, with per-axis sliding.
         RtsCameraMath.AreaTest everywhere = (x, z) -> true;

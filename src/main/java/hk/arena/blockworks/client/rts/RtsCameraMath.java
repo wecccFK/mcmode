@@ -29,6 +29,28 @@ public final class RtsCameraMath {
         return new double[] { dx / length, dz / length };
     }
 
+    /** Minecraft pitch convention: positive looks down. Never reaches the poles, so the view never flips. */
+    public static final double MAX_PITCH = 89.0D;
+
+    /**
+     * Scroll up (positive delta) lowers the camera. The change is multiplicative so that a wheel notch
+     * means the same visual step near the ground and high up. A factor of 1 or less is rejected.
+     */
+    public static double heightByWheel(double height, double scrollDelta, double factor, double min, double max) {
+        if (factor <= 1.0D) return clamp(height, min, max);
+        return clamp(height * Math.pow(factor, -scrollDelta), min, max);
+    }
+
+    /** Linear vertical travel for the raise and lower keys. */
+    public static double heightByStep(double height, double deltaBlocks, double min, double max) {
+        return clamp(height + deltaBlocks, min, max);
+    }
+
+    /** Free pitch for a drag gesture: dragging down looks further down, like the vanilla camera. */
+    public static double pitchByDrag(double pitchDegrees, double deltaPixels, double degreesPerPixel) {
+        return clamp(pitchDegrees + deltaPixels * degreesPerPixel, -MAX_PITCH, MAX_PITCH);
+    }
+
     public static double clamp(double value, double min, double max) {
         return value < min ? min : Math.min(value, max);
     }
@@ -41,22 +63,6 @@ public final class RtsCameraMath {
 
     public static double rotate(double yawDegrees, double deltaPixels, double degreesPerPixel) {
         return normalizeYaw(yawDegrees + deltaPixels * degreesPerPixel);
-    }
-
-    /** Scroll up (positive delta) lowers the camera towards the ground. */
-    public static double zoomByWheel(double zoom, double scrollDelta, double step) {
-        return clamp(zoom - scrollDelta * step, 0.0D, 1.0D);
-    }
-
-    /** Exponential mapping keeps both the low and the high end usable. */
-    public static double heightForZoom(double zoom, double minHeight, double maxHeight) {
-        double z = clamp(zoom, 0.0D, 1.0D);
-        return minHeight * Math.pow(maxHeight / minHeight, z);
-    }
-
-    /** The higher the camera, the steeper it looks down: 35 degrees at the bottom, 89 at the top. */
-    public static double pitchForZoom(double zoom) {
-        return clamp(35.0D + 54.0D * clamp(zoom, 0.0D, 1.0D), -89.0D, 89.0D);
     }
 
     public static boolean withinRadius(double x, double z, double anchorX, double anchorZ, double radius) {

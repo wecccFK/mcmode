@@ -6,6 +6,7 @@ import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.player.Input;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -17,7 +18,10 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
+import net.neoforged.neoforge.client.event.RenderHandEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import org.lwjgl.glfw.GLFW;
 
 import hk.arena.blockworks.client.ClientRegistration;
@@ -32,11 +36,15 @@ public final class RtsCameraController {
     public static final double RADIUS = 48.0D;
     public static final double MIN_HEIGHT = 8.0D;
     public static final double MAX_HEIGHT = 64.0D;
-    private static final double WHEEL_STEP = 0.08D;
+    private static final double DEFAULT_HEIGHT = 24.0D;
+    private static final float DEFAULT_PITCH = 55.0F;
+    private static final double WHEEL_FACTOR = 1.15D;
     private static final double DEGREES_PER_PIXEL = 0.3D;
     private static final double BASE_SPEED = 0.25D;
     private static final double SPEED_PER_BLOCK = 0.04D;
     private static final double FAST_MULTIPLIER = 2.5D;
+    private static final double VERTICAL_SPEED_PER_BLOCK = 0.05D;
+    private static final double MIN_VERTICAL_SPEED = 0.5D;
 
     private static boolean active;
     private static Entity camera;
@@ -44,12 +52,12 @@ public final class RtsCameraController {
     private static double anchorX, anchorY, anchorZ;
     private static double camX, camY, camZ, prevX, prevY, prevZ;
     private static float yaw, pitch;
-    private static double zoom;
+    private static double height;
     private static float savedYaw, savedPitch;
     private static int lastHurtTime;
     private static boolean rotating;
     private static boolean escPressed;
-    private static double lastCursorX;
+    private static double lastCursorX, lastCursorY;
 
     private RtsCameraController() {}
 
@@ -58,18 +66,19 @@ public final class RtsCameraController {
     static double cameraY() { return camY; }
     static double cameraZ() { return camZ; }
     static double heightAboveAnchor() { return camY - anchorY; }
+    static float pitch() { return pitch; }
 
     private static void enter(Minecraft mc) {
         LocalPlayer player = mc.player;
         if (active || player == null || mc.level == null || mc.screen != null) return;
         anchorX = player.getX(); anchorY = player.getY(); anchorZ = player.getZ();
         savedYaw = player.getYRot(); savedPitch = player.getXRot();
-        zoom = 0.0D;
+        height = DEFAULT_HEIGHT;
         yaw = (float) RtsCameraMath.normalizeYaw(savedYaw);
-        pitch = (float) RtsCameraMath.pitchForZoom(zoom);
+        pitch = DEFAULT_PITCH;
         camX = prevX = anchorX;
         camZ = prevZ = anchorZ;
-        camY = prevY = anchorY + RtsCameraMath.heightForZoom(zoom, MIN_HEIGHT, MAX_HEIGHT);
+        camY = prevY = anchorY + height;
         savedType = mc.options.getCameraType();
         // A detached third person camera would add its own offset on top of ours.
         mc.options.setCameraType(CameraType.FIRST_PERSON);
@@ -116,10 +125,10 @@ public final class RtsCameraController {
         return Math.abs(x - player.getX()) <= blocks && Math.abs(z - player.getZ()) <= blocks;
     }
 
-    private static double cursorX(Minecraft mc) {
+    private static double[] cursorPos(Minecraft mc) {
         double[] x = new double[1], y = new double[1];
         GLFW.glfwGetCursorPos(mc.getWindow().getWindow(), x, y);
-        return x[0];
+        return new double[] { x[0], y[0] };
     }
 
     private static void tick(Minecraft mc) {
@@ -139,10 +148,13 @@ public final class RtsCameraController {
         player.setXRot(savedPitch);
         mc.mouseHandler.releaseMouse();
 
+        // Middle drag rotates freely on both axes; pitch is no longer derived from the height.
         if (rotating) {
-            double current = cursorX(mc);
-            yaw = (float) RtsCameraMath.rotate(yaw, current - lastCursorX, DEGREES_PER_PIXEL);
-            lastCursorX = current;
+            double[] cursor = cursorPos(mc);
+            yaw = (float) RtsCameraMath.rotate(yaw, cursor[0] - lastCursorX, DEGREES_PER_PIXEL);
+            pitch = (float) RtsCameraMath.pitchByDrag(pitch, cursor[1] - lastCursorY, DEGREES_PER_PIXEL);
+            lastCursorX = cursor[0];
+            lastCursorY = cursor[1];
         }
 
         prevX = camX; prevY = camY; prevZ = camZ;
@@ -150,14 +162,22 @@ public final class RtsCameraController {
         double strafeInput = (mc.options.keyRight.isDown() ? 1 : 0) - (mc.options.keyLeft.isDown() ? 1 : 0);
         if (forwardInput != 0 || strafeInput != 0) {
             double[] direction = RtsCameraMath.pan(yaw, forwardInput, strafeInput);
-            double speed = BASE_SPEED + heightAboveAnchor() * SPEED_PER_BLOCK;
+            double speed = BASE_SPEED + height * SPEED_PER_BLOCK;
             if (mc.options.keySprint.isDown()) speed *= FAST_MULTIPLIER;
             double[] moved = RtsCameraMath.move(camX, camZ, direction[0] * speed, direction[1] * speed,
                 anchorX, anchorZ, RADIUS, (x, z) -> areaAllowed(mc, x, z));
             camX = moved[0]; camZ = moved[1];
         }
-        camY = anchorY + RtsCameraMath.heightForZoom(zoom, MIN_HEIGHT, MAX_HEIGHT);
-        pitch = (float) RtsCameraMath.pitchForZoom(zoom);
+
+        // Q and E travel straight up and down, at a rate that scales with the current height.
+        double verticalInput = (ClientRegistration.PLAN_UP.isDown() ? 1 : 0)
+            - (ClientRegistration.PLAN_DOWN.isDown() ? 1 : 0);
+        if (verticalInput != 0) {
+            double step = Math.max(MIN_VERTICAL_SPEED, height * VERTICAL_SPEED_PER_BLOCK);
+            height = RtsCameraMath.heightByStep(height, verticalInput * step, MIN_HEIGHT, MAX_HEIGHT);
+        }
+
+        camY = anchorY + height;
         applyCamera();
     }
 
@@ -173,7 +193,8 @@ public final class RtsCameraController {
     @SubscribeEvent
     public static void onScroll(InputEvent.MouseScrollingEvent event) {
         if (!active) return;
-        zoom = RtsCameraMath.zoomByWheel(zoom, event.getScrollDeltaY(), WHEEL_STEP);
+        height = RtsCameraMath.heightByWheel(height, event.getScrollDeltaY(), WHEEL_FACTOR,
+            MIN_HEIGHT, MAX_HEIGHT);
         event.setCanceled(true);
     }
 
@@ -183,7 +204,9 @@ public final class RtsCameraController {
         if (event.getButton() == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
             if (event.getAction() == GLFW.GLFW_PRESS) {
                 rotating = true;
-                lastCursorX = cursorX(Minecraft.getInstance());
+                double[] cursor = cursorPos(Minecraft.getInstance());
+                lastCursorX = cursor[0];
+                lastCursorY = cursor[1];
             } else if (event.getAction() == GLFW.GLFW_RELEASE) {
                 rotating = false;
             }
@@ -235,5 +258,26 @@ public final class RtsCameraController {
     @SubscribeEvent
     public static void onRenderGui(RenderGuiEvent.Post event) {
         if (active) RtsCameraOverlay.render(event.getGuiGraphics(), Minecraft.getInstance());
+    }
+
+    /**
+     * The camera entity is a display, but the first person camera type still makes the game draw the
+     * player's arm. Planning has no hand, so the arm is dropped.
+     */
+    @SubscribeEvent
+    public static void onRenderHand(RenderHandEvent event) {
+        if (active) event.setCanceled(true);
+    }
+
+    /** The crosshair and the hotbar belong to the body, not to the planning camera. */
+    @SubscribeEvent
+    public static void onRenderGuiLayer(RenderGuiLayerEvent.Pre event) {
+        if (!active) return;
+        ResourceLocation name = event.getName();
+        if (VanillaGuiLayers.CROSSHAIR.equals(name)
+            || VanillaGuiLayers.HOTBAR.equals(name)
+            || VanillaGuiLayers.SELECTED_ITEM_NAME.equals(name)) {
+            event.setCanceled(true);
+        }
     }
 }

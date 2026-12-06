@@ -1,8 +1,10 @@
 {
   "key.blockworks.open": "打开营造总览",
   "key.blockworks.plan": "规划视角",
+  "key.blockworks.plan_up": "规划视角：升高",
+  "key.blockworks.plan_down": "规划视角：降低",
   "key.categories.blockworks": "方块营造局",
   "blockworks.rts.title": "规划视角 · 不修改世界",
-  "blockworks.rts.hint": "WASD 平移 · 滚轮缩放 · 中键拖动旋转 · Esc 退出",
+  "blockworks.rts.hint": "WASD 平移 · Q/E 升降 · 滚轮调高 · 中键拖动自由转动 · Esc 退出",
   "blockworks.rts.exit_hurt": "营造局：本体受伤，已退出规划视角。"
 }
