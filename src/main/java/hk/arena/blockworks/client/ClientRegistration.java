@@ -12,6 +12,8 @@ import org.lwjgl.glfw.GLFW;
 public final class ClientRegistration {
     public static final KeyMapping OPEN = new KeyMapping("key.blockworks.open", InputConstants.Type.KEYSYM,
         GLFW.GLFW_KEY_N, "key.categories.blockworks");
+    public static final KeyMapping PLAN = new KeyMapping("key.blockworks.plan", InputConstants.Type.KEYSYM,
+        GLFW.GLFW_KEY_G, "key.categories.blockworks");
     @SubscribeEvent
-    public static void register(RegisterKeyMappingsEvent event) { event.register(OPEN); }
+    public static void register(RegisterKeyMappingsEvent event) { event.register(OPEN); event.register(PLAN); }
 }

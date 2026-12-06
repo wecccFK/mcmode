@@ -1,4 +1,8 @@
 {
   "key.blockworks.open": "Open Bureau Dashboard",
-  "key.categories.blockworks": "Blockworks"
+  "key.blockworks.plan": "Planning View",
+  "key.categories.blockworks": "Blockworks",
+  "blockworks.rts.title": "Planning view · world untouched",
+  "blockworks.rts.hint": "WASD pan · wheel zoom · middle-drag rotate · Esc exit",
+  "blockworks.rts.exit_hurt": "Blockworks: your body was hurt, planning view closed."
 }

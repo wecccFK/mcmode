@@ -32,3 +32,10 @@ tasks.register('structureCodecTest', JavaExec) {
     mainClass = 'hk.arena.blockworks.blueprint.StructureCodecTest'
 }
 tasks.named('check') { dependsOn 'structureCodecTest' }
+// Camera maths is engine independent; keep its contract under the same assertion harness.
+tasks.register('rtsCameraTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'hk.arena.blockworks.client.rts.RtsCameraMathTest'
+}
+tasks.named('check') { dependsOn 'rtsCameraTest' }
