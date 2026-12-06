@@ -34,11 +34,12 @@ public final class VoxelRayTest {
 
     private static void castHitsFirstSolidCell() {
         // Looking straight down from above a floor at y=10: the first solid cell is the floor itself.
+        // The ray starts at y=20.5 and enters the floor cell through its top face at y=11.
         Optional<VoxelRay.Hit> hit = VoxelRay.cast(0.5D, 20.5D, 0.5D, 0.0D, -1.0D, 0.0D, 64.0D,
             (x, y, z) -> y == 10);
         check(hit.isPresent());
         check(hit.get().y() == 10);
-        check(hit.get().distance() > 9.9D && hit.get().distance() < 10.6D);
+        check(near(hit.get().distance(), 9.5D));
     }
 
     private static void castReportsEntryFace() {
@@ -175,5 +176,9 @@ public final class VoxelRayTest {
     private static void check(boolean condition) {
         if (!condition) throw new AssertionError("assertion " + (passed + 1) + " failed");
         passed++;
+    }
+
+    private static boolean near(double actual, double expected) {
+        return Math.abs(actual - expected) < 1.0E-6D;
     }
 }
