@@ -21,20 +21,18 @@ public final class ProjectionEvents {
         @SubscribeEvent
         public static void register(RegisterPayloadHandlersEvent event) {
             PayloadRegistrar registrar = event.registrar(Blockworks.ID).versioned("1");
-            registrar.playToServer(ProjectionPayloads.Edit.TYPE, ProjectionPayloads.Edit.CODEC,
-                ProjectionServerHandler::onEdit);
             registrar.playToServer(ProjectionPayloads.Manage.TYPE, ProjectionPayloads.Manage.CODEC,
                 ProjectionServerHandler::onManage);
-            registrar.playToServer(ProjectionPayloads.Remove.TYPE, ProjectionPayloads.Remove.CODEC,
-                ProjectionServerHandler::onRemove);
             registrar.playToServer(ProjectionPayloads.Create.TYPE, ProjectionPayloads.Create.CODEC,
                 ProjectionServerHandler::onCreate);
             registrar.playToClient(ProjectionPayloads.Sync.TYPE, ProjectionPayloads.Sync.CODEC,
                 ProjectionClientHandler::onSync);
-            registrar.playToClient(ProjectionPayloads.Edit.TYPE, ProjectionPayloads.Edit.CODEC,
-                ProjectionClientHandler::onEdit);
-            registrar.playToClient(ProjectionPayloads.Remove.TYPE, ProjectionPayloads.Remove.CODEC,
-                ProjectionClientHandler::onRemove);
+            // NeoForge refuses to register one payload type twice, so the payloads that travel in
+            // both directions are registered once through playBidirectional.
+            registrar.playBidirectional(ProjectionPayloads.Edit.TYPE, ProjectionPayloads.Edit.CODEC,
+                ProjectionServerHandler::onEdit, ProjectionClientHandler::onEdit);
+            registrar.playBidirectional(ProjectionPayloads.Remove.TYPE, ProjectionPayloads.Remove.CODEC,
+                ProjectionServerHandler::onRemove, ProjectionClientHandler::onRemove);
         }
     }
 
