@@ -70,6 +70,17 @@ public final class RtsCameraController {
     static double heightAboveAnchor() { return camY - anchorY; }
     static float pitch() { return pitch; }
 
+    // The planning tools live in another package and need the camera pose to cast a pick ray.
+    public static double publicCameraX() { return camX; }
+    public static double publicCameraY() { return camY; }
+    public static double publicCameraZ() { return camZ; }
+    public static float publicYaw() { return yaw; }
+    public static float publicPitch() { return pitch; }
+    public static double publicAnchorX() { return anchorX; }
+    public static double publicAnchorY() { return anchorY; }
+    public static double publicAnchorZ() { return anchorZ; }
+    public static double publicHeight() { return height; }
+
     private static void enter(Minecraft mc) {
         LocalPlayer player = mc.player;
         if (active || player == null || mc.level == null || mc.screen != null) return;
@@ -148,13 +159,16 @@ public final class RtsCameraController {
         player.setDeltaMovement(0.0D, Math.min(player.getDeltaMovement().y, 0.0D), 0.0D);
         player.setYRot(savedYaw);
         player.setXRot(savedPitch);
-        mc.mouseHandler.releaseMouse();
+        // A screen owns the cursor while it is open; forcing a release here would fight the GUI.
+        if (mc.screen == null) mc.mouseHandler.releaseMouse();
 
         // Everything the renderer interpolates from is captured before this tick moves the camera.
         prevX = camX; prevY = camY; prevZ = camZ;
         prevYaw = yaw; prevPitch = pitch;
 
         // Middle drag rotates freely on both axes; pitch is no longer derived from the height.
+        // A drag that started before a screen opened must not keep spinning the camera behind it.
+        if (rotating && mc.screen != null) rotating = false;
         if (rotating) {
             double[] cursor = cursorPos(mc);
             yaw = (float) RtsCameraMath.rotate(yaw, cursor[0] - lastCursorX, DEGREES_PER_PIXEL);
@@ -196,15 +210,17 @@ public final class RtsCameraController {
     }
 
     /**
-     * Drains the vanilla key clicks before Minecraft acts on them. Planning must not open the
-     * inventory, drop items, swap the offhand, change the camera type or talk to the server, and
-     * those key mappings have no cancellable event of their own.
+     * Drains the vanilla key clicks before Minecraft acts on them. Planning must not drop items,
+     * swap the offhand, change the camera type or talk to the server, and those key mappings have no
+     * cancellable event of their own.
+     *
+     * <p>The inventory key is deliberately left alone: the creative inventory is the palette the
+     * player picks building materials from, so E must keep working while planning.</p>
      */
     @SubscribeEvent
     public static void onTickPre(ClientTickEvent.Pre event) {
         if (!active) return;
         Options options = Minecraft.getInstance().options;
-        options.keyInventory.consumeClick();
         options.keyDrop.consumeClick();
         options.keySwapOffhand.consumeClick();
         options.keyChat.consumeClick();
@@ -253,7 +269,8 @@ public final class RtsCameraController {
                 rotating = false;
             }
         }
-        // Planning never attacks, uses items, breaks or places blocks.
+        // Planning never attacks, uses items, breaks or places blocks. The left and right buttons
+        // still reach the edit tools, which consume them as projection edits rather than world edits.
         event.setCanceled(true);
     }
 
@@ -275,8 +292,14 @@ public final class RtsCameraController {
             exit(mc, null);
             return;
         }
+        // The inventory screen is the material palette, and the permission screen is a planning
+        // tool; both must stay usable without dropping the player out of the view.
+        if (event.getNewScreen() instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen
+            || event.getNewScreen() instanceof hk.arena.blockworks.client.screen.PermissionScreen) {
+            return;
+        }
         // Nothing else may open while planning: the camera must not outlive a GUI, and a stray key
-        // such as the inventory binding must not kick the player out of the view.
+        // must not kick the player out of the view.
         event.setCanceled(true);
     }
 

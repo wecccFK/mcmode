@@ -53,3 +53,17 @@ tasks.register('projectionDiffTest', JavaExec) {
     mainClass = 'hk.arena.blockworks.client.projection.ProjectionDiffTest'
 }
 tasks.named('check') { dependsOn 'projectionDiffTest' }
+// Voxel ray casting and the edit tools; both are pure functions over cell lists.
+tasks.register('voxelRayTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'hk.arena.blockworks.client.projection.VoxelRayTest'
+}
+tasks.named('check') { dependsOn 'voxelRayTest' }
+// Who may see and edit a shared projection; the server decides, so the rules are asserted directly.
+tasks.register('projectionPermissionsTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'hk.arena.blockworks.shared.ProjectionPermissionsTest'
+}
+tasks.named('check') { dependsOn 'projectionPermissionsTest' }
