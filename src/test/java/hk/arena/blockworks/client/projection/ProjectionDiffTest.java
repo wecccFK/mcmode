@@ -69,12 +69,19 @@ public final class ProjectionDiffTest {
         check(ProjectionDiff.remaining(full.cells()) == 1);
         check(full.nextCursor() == 0);
 
-        // A budgeted scan touches only its share and hands back a wrapped cursor.
-        ProjectionDiff.Scan first = ProjectionDiff.scan(cells, world(table), 0, 1);
+        // A budgeted scan touches only its share and hands back a wrapped cursor. The list is built by
+        // hand because a blueprint snapshot has no defined order.
+        List<ProjectionDiff.Cell> ordered = List.of(
+            new ProjectionDiff.Cell(100, 64, -20, 0, stone(), ProjectionDiff.Status.UNLOADED),
+            new ProjectionDiff.Cell(101, 64, -20, 0, stone(), ProjectionDiff.Status.UNLOADED),
+            new ProjectionDiff.Cell(100, 65, -20, 1, stone(), ProjectionDiff.Status.UNLOADED));
+        ProjectionDiff.Scan first = ProjectionDiff.scan(ordered, world(table), 0, 1);
         check(countStatuses(first.cells(), ProjectionDiff.Status.UNLOADED) == 2);
+        check(countStatuses(first.cells(), ProjectionDiff.Status.MATCH) == 1);
         check(first.nextCursor() == 1);
         ProjectionDiff.Scan second = ProjectionDiff.scan(first.cells(), world(table), first.nextCursor(), 1);
         check(second.nextCursor() == 2);
+        check(countStatuses(second.cells(), ProjectionDiff.Status.MISSING) == 1);
         ProjectionDiff.Scan third = ProjectionDiff.scan(second.cells(), world(table), second.nextCursor(), 1);
         check(third.nextCursor() == 0);
         check(countStatuses(third.cells(), ProjectionDiff.Status.UNLOADED) == 1);
