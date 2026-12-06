@@ -39,6 +39,9 @@ public final class ProjectBinding {
     /**
      * Trims control characters, collapses runs of whitespace, drops leading and trailing spaces and
      * caps the length. Returns an empty string when nothing usable is left.
+     *
+     * <p>Whitespace is tested before the control check on purpose: tab and newline are C0 control
+     * characters, and they must collapse into a space rather than vanish.
      */
     public static String sanitizeName(String raw) {
         if (raw == null) return "";
@@ -46,11 +49,11 @@ public final class ProjectBinding {
         boolean pendingSpace = false;
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
-            if (Character.isISOControl(c)) continue;
             if (Character.isWhitespace(c)) {
                 pendingSpace = !out.isEmpty();
                 continue;
             }
+            if (Character.isISOControl(c)) continue;
             if (pendingSpace) {
                 out.append(' ');
                 pendingSpace = false;
