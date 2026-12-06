@@ -2,6 +2,7 @@ package hk.arena.blockworks.client.rts;
 
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.player.Input;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -14,7 +15,9 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent;
 import org.lwjgl.glfw.GLFW;
 
 import hk.arena.blockworks.client.ClientRegistration;
@@ -45,6 +48,7 @@ public final class RtsCameraController {
     private static float savedYaw, savedPitch;
     private static int lastHurtTime;
     private static boolean rotating;
+    private static boolean escPressed;
     private static double lastCursorX;
 
     private RtsCameraController() {}
@@ -75,6 +79,7 @@ public final class RtsCameraController {
         mc.mouseHandler.releaseMouse();
         lastHurtTime = player.hurtTime;
         rotating = false;
+        escPressed = false;
         active = true;
     }
 
@@ -89,7 +94,7 @@ public final class RtsCameraController {
     }
 
     private static void clearState() {
-        active = false; camera = null; savedType = null; rotating = false;
+        active = false; camera = null; savedType = null; rotating = false; escPressed = false;
     }
 
     /** Feeds the previous and the current position so the render pass can interpolate. */
@@ -126,6 +131,10 @@ public final class RtsCameraController {
             return;
         }
         lastHurtTime = player.hurtTime;
+        if (escPressed && mc.screen == null) { escPressed = false; exit(mc, null); return; }
+
+        // Keep the body where it entered: no walking, no jumping, no turning. Falling still works.
+        player.setDeltaMovement(0.0D, Math.min(player.getDeltaMovement().y, 0.0D), 0.0D);
         player.setYRot(savedYaw);
         player.setXRot(savedPitch);
         mc.mouseHandler.releaseMouse();
@@ -164,7 +173,7 @@ public final class RtsCameraController {
     @SubscribeEvent
     public static void onScroll(InputEvent.MouseScrollingEvent event) {
         if (!active) return;
-        zoom = RtsCameraMath.zoomByWheel(zoom, event.getScrollDelta(), WHEEL_STEP);
+        zoom = RtsCameraMath.zoomByWheel(zoom, event.getScrollDeltaY(), WHEEL_STEP);
         event.setCanceled(true);
     }
 
@@ -183,14 +192,24 @@ public final class RtsCameraController {
         event.setCanceled(true);
     }
 
+    /** InputEvent.Key is not cancellable, so escape is caught here and the pause screen is dropped later. */
     @SubscribeEvent
-    public static void onKey(InputEvent.Key.Pre event) {
+    public static void onKey(InputEvent.Key event) {
+        if (!active || Minecraft.getInstance().screen != null) return;
+        if (event.getKey() == GLFW.GLFW_KEY_ESCAPE && event.getAction() == GLFW.GLFW_PRESS) escPressed = true;
+    }
+
+    @SubscribeEvent
+    public static void onScreenOpening(ScreenEvent.Opening event) {
+        if (!active) return;
         Minecraft mc = Minecraft.getInstance();
-        if (!active || mc.screen != null) return;
-        if (event.getKey() == GLFW.GLFW_KEY_ESCAPE && event.getAction() == GLFW.GLFW_PRESS) {
-            exit(mc, null);
+        if (escPressed && event.getNewScreen() instanceof PauseScreen) {
             event.setCanceled(true);
+            exit(mc, null);
+            return;
         }
+        // Any other screen ends planning; the camera must not outlive a GUI.
+        exit(mc, null);
     }
 
     @SubscribeEvent
@@ -199,7 +218,7 @@ public final class RtsCameraController {
     }
 
     @SubscribeEvent
-    public static void onMovementInput(InputEvent.MovementInputUpdate event) {
+    public static void onMovementInput(MovementInputUpdateEvent event) {
         if (!active) return;
         Input input = event.getInput();
         input.forwardImpulse = 0.0F;
