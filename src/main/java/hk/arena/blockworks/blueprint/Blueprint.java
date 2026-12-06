@@ -26,6 +26,11 @@ public final class Blueprint {
             throw new IllegalArgumentException("Invalid size or block budget");
         this.width = width; this.height = height; this.depth = depth; this.limit = limit;
     }
+    public int blockCount() { return blocks.size(); }
+    public int width() { return width; }
+    public int height() { return height; }
+    public int depth() { return depth; }
+    public void clearHistory() { undo.clear(); redo.clear(); }
     private void validate(Pos p) {
         Objects.requireNonNull(p);
         if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height || p.z < 0 || p.z >= depth)

@@ -3,9 +3,9 @@ loaderVersion="[4,)"
 license="MIT"
 [[mods]]
 modId="blockworks"
-version="0.1.0-alpha.1"
+version="0.2.0-alpha.1"
 displayName="方块营造局 | Blockworks"
-description='''Construction planning foundation: first-join Chinese field guide, dashboard, and tested blueprint editing core. Camera, holograms and workers are not included in this alpha.'''
+description='''Layer-based blueprint editor, crisp dashboard, Chinese guidebook and experimental structure NBT exchange. RTS camera, world holograms and workers are not included.'''
 [[dependencies.blockworks]]
 modId="neoforge"
 type="required"
