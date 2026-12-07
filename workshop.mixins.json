@@ -1,8 +1,0 @@
-{
-  "required": true,
-  "minVersion": "0.8",
-  "package": "cn.blockforge.generated.rtsrtsg326464161.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "client": ["PlanningCameraMixin", "PlanningMouseMixin", "VillagerWorkMixin"],
-  "injectors": {"defaultRequire": 1}
-}
