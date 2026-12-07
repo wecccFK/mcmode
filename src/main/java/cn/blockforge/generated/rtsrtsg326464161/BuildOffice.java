@@ -62,10 +62,10 @@ final class BuildOffice extends SavedData {
     private static final double CLIMB = 0.15;
     private static final double FALL = 0.45;
     private static final int MAX_TOWER = 40;
-    private static final int MAX_BRIDGE = 14;
-    private static final int MAX_SCAFFOLD = 192;
+    private static final int MAX_BRIDGE = 24;
+    private static final int MAX_SCAFFOLD = 256;
     private static final int SKIP_TICKS = 60;
-    private static final int MAX_PATH_VISITED = 1600;
+    private static final int MAX_PATH_VISITED = 4096;
     private static final int BACKPACK_SLOTS = 3;
     private static final int[][] STEPS = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 
@@ -130,11 +130,25 @@ final class BuildOffice extends SavedData {
         Cell target;
         BlockPos standing;
         BlockPos towerBase;
+        BlockPos bridgeAnchor;
         final List<BlockPos> bridgeSteps = new ArrayList<>();
-        int workTicks, scaffoldTicks, restockTicks, stall;
+        int workTicks, scaffoldTicks, restockTicks, stall, stuckTicks, jumpingTicks;
+        double lastX, lastY, lastZ;
         final List<BlockPos> path = new ArrayList<>();
         int pathIndex;
         long nextPath;
+
+        void resetNav() {
+            standing = null;
+            towerBase = null;
+            bridgeAnchor = null;
+            bridgeSteps.clear();
+            path.clear();
+            pathIndex = 0;
+            nextPath = 0;
+            stuckTicks = 0;
+            jumpingTicks = 0;
+        }
         boolean taken;
         Component savedName;
         boolean savedNameVisible, savedNoAi, savedGravity;
@@ -632,13 +646,15 @@ final class BuildOffice extends SavedData {
                 for (int dy = 0; dy <= 2; dy++) {
                     BlockPos candidate = origin.relative(dir, r).offset(0, dy, 0);
                     if (!stands(level, candidate)) continue;
-                    probe.moveTo(candidate.getX() + 0.5, candidate.getY(), candidate.getZ() + 0.5, 0, 0);
+                    double sy = standSurfaceY(level, candidate);
+                    probe.moveTo(candidate.getX() + 0.5, sy, candidate.getZ() + 0.5, 0, 0);
                     if (level.noCollision(probe)) return candidate;
                 }
                 for (int dy = -1; dy >= -2; dy--) {
                     BlockPos candidate = origin.relative(dir, r).offset(0, dy, 0);
                     if (!stands(level, candidate)) continue;
-                    probe.moveTo(candidate.getX() + 0.5, candidate.getY(), candidate.getZ() + 0.5, 0, 0);
+                    double sy = standSurfaceY(level, candidate);
+                    probe.moveTo(candidate.getX() + 0.5, sy, candidate.getZ() + 0.5, 0, 0);
                     if (level.noCollision(probe)) return candidate;
                 }
             }
@@ -756,7 +772,9 @@ final class BuildOffice extends SavedData {
         for (var worker : job.workers) {
             if (!worker.villager.isAlive()) continue;
 
-            if (!isClimbingScaffold(level, worker)) {
+            if (worker.jumpingTicks > 0) {
+                worker.jumpingTicks--;
+            } else if (!isClimbingScaffold(level, worker)) {
                 applyGravity(level, worker.villager);
             }
 
@@ -764,9 +782,7 @@ final class BuildOffice extends SavedData {
                 var picked = pick(job, worker, claimed, claimedCoords, now);
                 if (picked != null) {
                     worker.target = picked;
-                    worker.standing = null;
-                    worker.towerBase = null;
-                    worker.bridgeSteps.clear();
+                    worker.resetNav();
                     worker.workTicks = workDuration(job);
                     worker.scaffoldTicks = 0;
                     worker.restockTicks = 0;
@@ -782,9 +798,13 @@ final class BuildOffice extends SavedData {
             // Check if survival worker needs to walk back to the workshop's 8-block supply chests to load 3-slot backpack.
             Item neededItem = worker.target.state().getBlock().asItem();
             if (!owner.getAbilities().instabuild && !worker.hasItem(neededItem)) {
-                worker.restocking = true;
-            } else {
+                if (!worker.restocking) {
+                    worker.restocking = true;
+                    worker.resetNav();
+                }
+            } else if (worker.restocking) {
                 worker.restocking = false;
+                worker.resetNav();
             }
 
             if (worker.restocking) {
@@ -798,29 +818,34 @@ final class BuildOffice extends SavedData {
                     job.reason = "support";
                     skip(job, worker.target.pos(), now);
                     worker.target = null;
+                    worker.resetNav();
                     continue;
                 }
                 worker.path.clear();
                 worker.pathIndex = 0;
                 worker.nextPath = 0;
+                worker.stuckTicks = 0;
             }
 
             moveWorker(level, owner, job, worker, now);
 
             var cell = worker.target;
             if (!inReach(worker, cell.pos()) || !isGroundedOrScaffolded(level, worker.villager)) {
-                if (++worker.stall > 260) {
-                    skip(job, cell.pos(), now);
-                    worker.target = null;
-                    worker.standing = null;
-                    worker.towerBase = null;
-                    worker.bridgeSteps.clear();
-                    worker.stall = 0;
-                } else if (worker.stall % 60 == 0) {
+                updateMoveProgress(level, worker);
+                if (worker.stuckTicks > 0 && worker.stuckTicks % 20 == 0) {
+                    unstuckIfClipping(level, worker.villager);
                     worker.path.clear();
+                    worker.nextPath = 0;
+                }
+                if (worker.stuckTicks >= 80 || ++worker.stall > 260) {
+                    skip(job, cell.pos(), now + 120);
+                    worker.target = null;
+                    worker.resetNav();
+                    worker.stall = 0;
                 }
                 continue;
             }
+            worker.stuckTicks = 0;
 
             worker.stall = 0;
             face(worker, cell.pos());
@@ -834,16 +859,12 @@ final class BuildOffice extends SavedData {
             if ("occupied_worker".equals(outcome.reason())) {
                 job.skipUntil.put(cell.pos().asLong(), now + 10);
                 worker.target = null;
-                worker.standing = null;
-                worker.towerBase = null;
-                worker.bridgeSteps.clear();
+                worker.resetNav();
                 continue;
             }
 
             worker.target = null;
-            worker.standing = null;
-            worker.towerBase = null;
-            worker.bridgeSteps.clear();
+            worker.resetNav();
             if (outcome.reason() == null) {
                 job.removeCell(cell);
                 if (outcome.placed()) job.done++;
@@ -876,22 +897,27 @@ final class BuildOffice extends SavedData {
             supplyGoal = cachedSource.pos();
         }
 
-        double distSq = villager.distanceToSqr(supplyGoal.getX() + 0.5, supplyGoal.getY(), supplyGoal.getZ() + 0.5);
-        if (distSq > 25.0) {
-            // Walk back toward the workshop supply area along grounded path.
-            BlockPos standTarget = stands(level, supplyGoal) ? supplyGoal : findAdjacentStand(level, supplyGoal);
-            if (standTarget == null) standTarget = findAdjacentStand(level, job.origin);
+        double distSupplySq = villager.distanceToSqr(supplyGoal.getX() + 0.5, supplyGoal.getY(), supplyGoal.getZ() + 0.5);
+        double distOriginSq = villager.distanceToSqr(job.origin.getX() + 0.5, job.origin.getY(), job.origin.getZ() + 0.5);
+        boolean closeEnough = distSupplySq <= 25.0 || (distOriginSq <= 64.0 && worker.stuckTicks >= 45);
+        if (!closeEnough) {
+            BlockPos standTarget = findReachableSupplyStand(level, villager.blockPosition(), supplyGoal, job.origin);
             if (standTarget != null) {
                 if (worker.path.isEmpty() && now >= worker.nextPath) planPathTo(level, worker, standTarget, now);
                 followPath(level, worker, standTarget);
-            } else {
-                // If worker is on a scaffold/high island and path isn't found directly, step toward origin slowly if close.
-                stepGrounded(level, villager, job.origin.getX() + 0.5, job.origin.getY() + 1, job.origin.getZ() + 0.5);
+            } else if (distOriginSq <= 36.0) {
+                stepGrounded(level, worker, job.origin.getX() + 0.5, job.origin.getY() + 1, job.origin.getZ() + 0.5);
+            }
+            updateMoveProgress(level, worker);
+            if (worker.stuckTicks > 0 && worker.stuckTicks % 20 == 0) {
+                unstuckIfClipping(level, villager);
+                worker.path.clear();
+                worker.nextPath = 0;
             }
             if (++worker.stall > 260) {
-                // If blocked returning, jump-check supplies directly when within 8 blocks of origin.
                 worker.stall = 0;
                 worker.path.clear();
+                worker.nextPath = 0;
             }
             return;
         }
@@ -913,9 +939,7 @@ final class BuildOffice extends SavedData {
             job.reason = "materials";
             requestFromLinkedWarehouse(level, owner, job, now);
             worker.target = null;
-            worker.standing = null;
-            worker.towerBase = null;
-            worker.bridgeSteps.clear();
+            worker.resetNav();
             worker.restocking = false;
             return;
         }
@@ -1021,45 +1045,77 @@ final class BuildOffice extends SavedData {
         job.skipUntil.put(pos.asLong(), now + SKIP_TICKS);
     }
 
-    /** Plans a standing spot: 1) existing solid floor, 2) vertical scaffold (with ocean floor/water raft), or 3) horizontal sky bridge. */
+    private static BlockPos findReachableSupplyStand(ServerLevel level, BlockPos from, BlockPos supplyGoal, BlockPos origin) {
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (BlockPos anchor : new BlockPos[]{supplyGoal, origin}) {
+            for (int r = 1; r <= 3; r++) {
+                for (int dy = 1; dy >= -2; dy--) {
+                    for (int dx = -r; dx <= r; dx++) {
+                        for (int dz = -r; dz <= r; dz++) {
+                            if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
+                            BlockPos cand = anchor.offset(dx, dy, dz);
+                            if (!stands(level, cand)) continue;
+                            double d = cand.distSqr(from);
+                            if (d < bestDist) {
+                                bestDist = d;
+                                best = cand;
+                            }
+                        }
+                    }
+                }
+                if (best != null) return best;
+            }
+        }
+        return stands(level, supplyGoal) ? supplyGoal : findAdjacentStand(level, origin);
+    }
+
+    /** Plans a reachable standing spot: 1) existing dry floor, 2) water-surface/ground scaffold tower (+ surface approach bridge if needed), or 3) horizontal sky/water bridge. */
     private boolean planStanding(ServerLevel level, ServerPlayer owner, Job job, Worker worker) {
         var target = worker.target.pos();
-        BlockPos best = null;
-        double bestCost = Double.MAX_VALUE;
+        var villager = worker.villager;
+        BlockPos villagerPos = villager.blockPosition();
+
+        record SpotScore(BlockPos spot, double cost) {}
+        List<SpotScore> floorCandidates = new ArrayList<>();
 
         for (int dy = -2; dy <= 1; dy++) {
             for (int dx = -2; dx <= 2; dx++) {
                 for (int dz = -2; dz <= 2; dz++) {
                     if (dx == 0 && dz == 0) continue;
                     var spot = target.offset(dx, dy, dz);
+                    if (spot.equals(target) || spot.above().equals(target)) continue;
                     if (!stands(level, spot) || !reaches(spot, target)) continue;
-                    double cost = spot.distToCenterSqr(worker.villager.getX(), worker.villager.getY(), worker.villager.getZ());
+                    double cost = spot.distToCenterSqr(villager.getX(), villager.getY(), villager.getZ());
                     if (job.pendingPositions.contains(spot.asLong()) || job.pendingPositions.contains(spot.above().asLong())) cost += 200.0;
                     if (isOccupiedByOtherWorker(job, worker, spot)) cost += 120.0;
-                    if (cost < bestCost) {
-                        bestCost = cost;
-                        best = spot;
-                    }
+                    floorCandidates.add(new SpotScore(spot, cost));
                 }
             }
         }
-        if (best != null) {
-            worker.standing = best;
-            worker.towerBase = null;
-            worker.bridgeSteps.clear();
-            return true;
+        floorCandidates.sort(Comparator.comparingDouble(SpotScore::cost));
+        int checks = Math.min(4, floorCandidates.size());
+        for (int i = 0; i < checks; i++) {
+            BlockPos spot = floorCandidates.get(i).spot();
+            boolean closeSameLevel = spot.distToCenterSqr(villager.getX(), villager.getY(), villager.getZ()) <= 6.25
+                    && Math.abs(spot.getY() - villager.getY()) <= 1.25;
+            if (closeSameLevel || canReachOnFoot(level, villagerPos, spot, 2)) {
+                worker.resetNav();
+                worker.standing = spot;
+                return true;
+            }
         }
 
-        // Option 2: Vertical scaffold tower (supports penetrating water to seabed OR floating raft on deep ocean surface!).
-        BlockPos bestTop = null;
-        BlockPos bestBase = null;
-        bestCost = Double.MAX_VALUE;
+        // Option 2: Vertical scaffold tower — stops at water surface (builds floating raft, NEVER piles from seabed!).
+        record TowerCandidate(BlockPos top, BlockPos base, BlockPos bridgeAnchor, List<BlockPos> approachBridge, double cost) {}
+        List<TowerCandidate> towerCandidates = new ArrayList<>();
 
-        for (int dy = 0; dy >= -1; dy--) {
+        for (int dy : new int[]{0, 1, 2, -1}) {
             for (int dx = -2; dx <= 2; dx++) {
                 for (int dz = -2; dz <= 2; dz++) {
                     if (dx == 0 && dz == 0) continue;
                     var spot = target.offset(dx, dy, dz);
+                    if (spot.equals(target) || spot.above().equals(target)) continue;
                     if (!free(level, spot) || !free(level, spot.above()) || !reaches(spot, target)) continue;
                     if (!level.mayInteract(owner, spot) || !level.getWorldBorder().isWithinBounds(spot)) continue;
 
@@ -1067,107 +1123,161 @@ final class BuildOffice extends SavedData {
                     boolean validColumn = true;
                     BlockPos waterSurface = null;
                     var cursor = spot.below();
-                    while (drop < MAX_TOWER && level.isLoaded(cursor) && freeOrWater(level, cursor)) {
+                    while (drop < MAX_TOWER && level.isLoaded(cursor)) {
+                        var cursorState = level.getBlockState(cursor);
+                        if (!cursorState.getFluidState().isEmpty()) {
+                            // Hit water surface: anchor raft directly at waterSurface instead of diving down to the seabed.
+                            if (!level.mayInteract(owner, cursor) || !level.getWorldBorder().isWithinBounds(cursor)
+                                    || job.pendingPositions.contains(cursor.asLong()) || !freeOrWater(level, cursor)) {
+                                validColumn = false;
+                            } else {
+                                waterSurface = cursor.immutable();
+                                drop++;
+                            }
+                            break;
+                        }
+                        if (!free(level, cursor)) break;
                         if (!level.mayInteract(owner, cursor) || !level.getWorldBorder().isWithinBounds(cursor)
                                 || job.pendingPositions.contains(cursor.asLong())) {
                             validColumn = false;
                             break;
-                        }
-                        if (!level.getBlockState(cursor).getFluidState().isEmpty() && waterSurface == null) {
-                            waterSurface = cursor.immutable();
                         }
                         cursor = cursor.below();
                         drop++;
                     }
 
                     BlockPos base = null;
-                    if (validColumn && drop > 0 && drop < MAX_TOWER && level.isLoaded(cursor)
-                            && level.getBlockState(cursor).isFaceSturdy(level, cursor, Direction.UP)) {
-                        base = cursor.above();
-                    } else if (validColumn && waterSurface != null) {
-                        // Deep ocean fallback: float a scaffold raft right on the water surface block!
+                    if (validColumn && waterSurface != null) {
                         base = waterSurface;
-                        drop = spot.getY() - base.getY();
+                    } else if (validColumn && drop > 0 && drop < MAX_TOWER && level.isLoaded(cursor)
+                            && isWalkableFloor(level, cursor)) {
+                        base = cursor.above();
                     }
                     if (base == null || drop <= 0 || drop >= MAX_TOWER || job.scaffolds.size() + drop > MAX_SCAFFOLD) continue;
 
-                    double cost = base.distToCenterSqr(worker.villager.getX(), worker.villager.getY(), worker.villager.getZ())
+                    double cost = base.distToCenterSqr(villager.getX(), villager.getY(), villager.getZ())
                             + drop * 12.0 + (dy == 0 ? 0 : 8.0);
-                    if (cost < bestCost) {
-                        bestCost = cost;
-                        bestTop = spot;
-                        bestBase = base;
-                    }
+                    towerCandidates.add(new TowerCandidate(spot, base, null, List.of(), cost));
                 }
             }
         }
-        if (bestTop != null) {
-            worker.standing = bestTop;
-            worker.towerBase = bestBase;
-            worker.bridgeSteps.clear();
+        towerCandidates.sort(Comparator.comparingDouble(TowerCandidate::cost));
+        int towerChecks = Math.min(8, towerCandidates.size());
+        for (int i = 0; i < towerChecks; i++) {
+            var tc = towerCandidates.get(i);
+            BlockPos approach = stands(level, tc.base()) ? tc.base() : findAdjacentStand(level, tc.base());
+            if (approach != null && (approach.distSqr(villagerPos) <= 4 || canReachOnFoot(level, villagerPos, approach, 2))) {
+                worker.resetNav();
+                worker.standing = tc.top();
+                worker.towerBase = tc.base();
+                return true;
+            }
+        }
+
+        // Option 3: Horizontal sky / water-surface bridge from nearest reachable dry land or scaffold!
+        BridgePlan bridge = planHorizontalBridge(level, owner, job, villagerPos, target);
+        if (bridge != null && !bridge.steps().isEmpty() && job.scaffolds.size() + bridge.steps().size() <= MAX_SCAFFOLD) {
+            worker.resetNav();
+            worker.standing = bridge.spot();
+            worker.bridgeAnchor = bridge.anchor();
+            worker.bridgeSteps.addAll(bridge.steps());
             return true;
         }
 
-        // Option 3: Sky horizontal bridging from nearest sturdy platform / workshop edge!
-        List<BlockPos> bridge = planHorizontalBridge(level, owner, job, target);
-        if (bridge != null && !bridge.isEmpty() && job.scaffolds.size() + bridge.size() <= MAX_SCAFFOLD) {
-            worker.standing = bridge.getLast().above();
-            worker.towerBase = null;
-            worker.bridgeSteps.clear();
-            worker.bridgeSteps.addAll(bridge);
-            return true;
+        // Option 3b: Floating water/sky build where towerBase itself sits offshore -> bridge horizontally to towerBase first, then climb!
+        for (int i = 0; i < Math.min(4, towerCandidates.size()); i++) {
+            var tc = towerCandidates.get(i);
+            BridgePlan baseBridge = planBridgeToSupport(level, owner, job, villagerPos, tc.base());
+            int towerHeight = tc.top().getY() - tc.base().getY();
+            if (baseBridge != null && !baseBridge.steps().isEmpty()
+                    && job.scaffolds.size() + baseBridge.steps().size() + towerHeight <= MAX_SCAFFOLD) {
+                worker.resetNav();
+                worker.standing = tc.top();
+                worker.towerBase = tc.base();
+                worker.bridgeAnchor = baseBridge.anchor();
+                worker.bridgeSteps.addAll(baseBridge.steps());
+                return true;
+            }
         }
 
         return false;
     }
 
-    private static List<BlockPos> planHorizontalBridge(ServerLevel level, ServerPlayer owner, Job job, BlockPos target) {
-        BlockPos bestSpot = null;
-        List<BlockPos> bestBridge = null;
+    private record BridgePlan(BlockPos anchor, BlockPos spot, List<BlockPos> steps) {}
+
+    private BridgePlan planHorizontalBridge(ServerLevel level, ServerPlayer owner, Job job, BlockPos villagerPos, BlockPos target) {
+        BridgePlan best = null;
         int bestLen = Integer.MAX_VALUE;
 
-        for (int dy = 0; dy >= -1; dy--) {
+        for (int dy : new int[]{0, 1, -1}) {
             for (int dx = -2; dx <= 2; dx++) {
                 for (int dz = -2; dz <= 2; dz++) {
                     if (dx == 0 && dz == 0) continue;
                     BlockPos spot = target.offset(dx, dy, dz);
+                    if (spot.equals(target) || spot.above().equals(target)) continue;
                     if (!free(level, spot) || !free(level, spot.above()) || !reaches(spot, target)) continue;
                     BlockPos endSupport = spot.below();
                     if (!freeOrWater(level, endSupport)) continue;
 
-                    for (var dir : Direction.Plane.HORIZONTAL) {
-                        for (int dist = 1; dist <= MAX_BRIDGE; dist++) {
-                            BlockPos anchorSupport = endSupport.relative(dir, dist);
-                            BlockPos anchorStand = anchorSupport.above();
-                            if (!stands(level, anchorStand)) continue;
-
-                            // Trace straight line of bridge scaffold blocks from anchorSupport toward endSupport.
-                            List<BlockPos> line = new ArrayList<>();
-                            boolean ok = true;
-                            for (int step = dist - 1; step >= 0; step--) {
-                                BlockPos b = endSupport.relative(dir, step);
-                                BlockPos head = b.above();
-                                BlockPos head2 = b.above(2);
-                                if (!level.isLoaded(b) || !level.mayInteract(owner, b) || !level.getWorldBorder().isWithinBounds(b)
-                                        || !freeOrWater(level, b) || !open(level, head) || !open(level, head2)
-                                        || job.pendingPositions.contains(b.asLong())) {
-                                    ok = false;
-                                    break;
-                                }
-                                line.add(b);
-                            }
-                            if (ok && line.size() < bestLen) {
-                                bestLen = line.size();
-                                bestSpot = spot;
-                                bestBridge = line;
-                            }
-                            break;
-                        }
+                    BridgePlan plan = planBridgeToSupport(level, owner, job, villagerPos, endSupport);
+                    if (plan != null && plan.steps().size() < bestLen) {
+                        bestLen = plan.steps().size();
+                        best = new BridgePlan(plan.anchor(), spot, plan.steps());
                     }
                 }
             }
         }
-        return bestSpot != null ? bestBridge : null;
+        return best;
+    }
+
+    private BridgePlan planBridgeToSupport(ServerLevel level, ServerPlayer owner, Job job, BlockPos villagerPos, BlockPos endSupport) {
+        if (!freeOrWater(level, endSupport) || !open(level, endSupport.above()) || !open(level, endSupport.above(2))) {
+            return null;
+        }
+        BridgePlan best = null;
+        int bestLen = Integer.MAX_VALUE;
+
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            for (int dist = 1; dist <= MAX_BRIDGE; dist++) {
+                BlockPos anchorSupport = endSupport.relative(dir, dist);
+                BlockPos anchorStand = anchorSupport.above();
+                if (!stands(level, anchorStand)) {
+                    BlockPos steppedAnchor = anchorStand.above();
+                    if (!stands(level, steppedAnchor)) continue;
+                    anchorStand = steppedAnchor;
+                }
+                if (anchorStand.distSqr(villagerPos) > 6 && !canReachOnFoot(level, villagerPos, anchorStand, 2)) {
+                    continue;
+                }
+
+                List<BlockPos> line = new ArrayList<>();
+                boolean ok = true;
+                for (int step = dist - 1; step >= 0; step--) {
+                    BlockPos b = endSupport.relative(dir, step);
+                    BlockPos head = b.above();
+                    BlockPos head2 = b.above(2);
+                    if (!level.isLoaded(b) || !level.mayInteract(owner, b) || !level.getWorldBorder().isWithinBounds(b)
+                            || !freeOrWater(level, b) || !open(level, head) || !open(level, head2)
+                            || job.pendingPositions.contains(b.asLong())) {
+                        ok = false;
+                        break;
+                    }
+                    line.add(b);
+                }
+                if (ok && !line.isEmpty() && line.size() < bestLen) {
+                    bestLen = line.size();
+                    best = new BridgePlan(anchorStand, endSupport.above(), line);
+                }
+                break;
+            }
+        }
+        return best;
+    }
+
+    private boolean canReachOnFoot(ServerLevel level, BlockPos from, BlockPos goal, int toleranceSq) {
+        if (from.distSqr(goal) <= toleranceSq) return true;
+        var path = findPath(level, from, goal);
+        return path != null && !path.isEmpty() && path.getLast().distSqr(goal) <= Math.max(toleranceSq, 4);
     }
 
     private static boolean isOccupiedByOtherWorker(Job job, Worker self, BlockPos pos) {
@@ -1178,11 +1288,46 @@ final class BuildOffice extends SavedData {
         return false;
     }
 
-    private static boolean stands(ServerLevel level, BlockPos spot) {
-        if (!level.isLoaded(spot) || !open(level, spot) || !open(level, spot.above())) return false;
-        var floor = level.getBlockState(spot.below());
+    private static boolean isWalkableFloor(ServerLevel level, BlockPos floorPos) {
+        if (!level.isLoaded(floorPos)) return false;
+        var floor = level.getBlockState(floorPos);
         if (floor.is(GeneratedMod.SCAFFOLD.get())) return true;
-        return floor.isFaceSturdy(level, spot.below(), Direction.UP) && floor.getFluidState().isEmpty();
+        if (!floor.getFluidState().isEmpty()) return false;
+        var shape = floor.getCollisionShape(level, floorPos);
+        if (shape.isEmpty()) return false;
+        double top = shape.max(Direction.Axis.Y);
+        if (top > 1.02) return false;
+        return floor.isFaceSturdy(level, floorPos, Direction.UP) || top >= 0.45;
+    }
+
+    private static double standSurfaceY(ServerLevel level, BlockPos spot) {
+        if (!open(level, spot) || !open(level, spot.above())) return Double.NEGATIVE_INFINITY;
+        BlockPos floorPos = spot.below();
+        if (!level.isLoaded(floorPos)) return Double.NEGATIVE_INFINITY;
+        var floor = level.getBlockState(floorPos);
+        if (floor.is(GeneratedMod.SCAFFOLD.get())) return spot.getY();
+        if (!floor.getFluidState().isEmpty()) return Double.NEGATIVE_INFINITY;
+        var shape = floor.getCollisionShape(level, floorPos);
+        if (shape.isEmpty()) return Double.NEGATIVE_INFINITY;
+        double top = shape.max(Direction.Axis.Y);
+        if (top > 1.02) return Double.NEGATIVE_INFINITY;
+        if (floor.isFaceSturdy(level, floorPos, Direction.UP) || top >= 0.45) {
+            return floorPos.getY() + top;
+        }
+        return Double.NEGATIVE_INFINITY;
+    }
+
+    private static boolean stands(ServerLevel level, BlockPos spot) {
+        return standSurfaceY(level, spot) > -4096.0;
+    }
+
+    private static boolean wetWalkable(ServerLevel level, BlockPos pos) {
+        if (!level.isLoaded(pos) || !level.isLoaded(pos.above())) return false;
+        var feet = level.getBlockState(pos);
+        var head = level.getBlockState(pos.above());
+        if (!feet.getCollisionShape(level, pos).isEmpty() && !feet.is(GeneratedMod.SCAFFOLD.get())) return false;
+        if (!head.getCollisionShape(level, pos.above()).isEmpty() && !head.is(GeneratedMod.SCAFFOLD.get())) return false;
+        return !feet.getFluidState().isEmpty() || !level.getBlockState(pos.below()).getFluidState().isEmpty();
     }
 
     private static boolean isGroundedOrScaffolded(ServerLevel level, Villager villager) {
@@ -1191,8 +1336,8 @@ final class BuildOffice extends SavedData {
                 || level.getBlockState(feet.below()).is(GeneratedMod.SCAFFOLD.get())) {
             return true;
         }
-        BlockPos below = BlockPos.containing(villager.getX(), villager.getY() - 0.12, villager.getZ());
-        return level.getBlockState(below).isFaceSturdy(level, below, Direction.UP);
+        if (!level.getBlockState(feet).getFluidState().isEmpty()) return false;
+        return !level.noCollision(villager.getBoundingBox().move(0, -0.15, 0));
     }
 
     private static boolean isClimbingScaffold(ServerLevel level, Worker worker) {
@@ -1202,18 +1347,26 @@ final class BuildOffice extends SavedData {
                 || level.getBlockState(feet.below()).is(GeneratedMod.SCAFFOLD.get())) {
             return true;
         }
-        if (worker.towerBase != null && worker.standing != null) {
+        if (worker.towerBase != null && worker.standing != null && worker.bridgeSteps.isEmpty()) {
             double dx = worker.standing.getX() + 0.5 - v.getX();
             double dz = worker.standing.getZ() + 0.5 - v.getZ();
             if (dx * dx + dz * dz <= 2.25) return true;
         }
-        return !worker.bridgeSteps.isEmpty();
+        return false;
     }
 
     private static void applyGravity(ServerLevel level, Villager villager) {
-        BlockPos below = BlockPos.containing(villager.getX(), villager.getY() - 0.05, villager.getZ());
-        if (!level.getBlockState(below).getCollisionShape(level, below).isEmpty()) return;
+        BlockPos feet = villager.blockPosition();
+        if (!level.getBlockState(feet).getFluidState().isEmpty()) {
+            // Water buoyancy: stay at or float gently up to water surface instead of sinking to the ocean floor.
+            if (!level.getBlockState(feet.above()).getFluidState().isEmpty()
+                    && level.noCollision(villager.getBoundingBox().move(0, CLIMB, 0))) {
+                villager.setPos(villager.getX(), villager.getY() + CLIMB, villager.getZ());
+            }
+            return;
+        }
         var box = villager.getBoundingBox();
+        if (!level.noCollision(box.move(0, -0.05, 0))) return;
         double drop = FALL;
         for (double step = 0.05; step <= FALL + 1e-4; step += 0.05) {
             if (!level.noCollision(box.move(0, -step, 0))) {
@@ -1226,16 +1379,20 @@ final class BuildOffice extends SavedData {
         }
     }
 
+    /** Strictly dry walkable air / scaffold space (rejects water so workers never route along ocean floors). */
     private static boolean open(ServerLevel level, BlockPos pos) {
         if (!level.isLoaded(pos)) return false;
         var state = level.getBlockState(pos);
-        return state.is(GeneratedMod.SCAFFOLD.get()) || state.getCollisionShape(level, pos).isEmpty();
+        return state.is(GeneratedMod.SCAFFOLD.get())
+                || (state.getCollisionShape(level, pos).isEmpty() && state.getFluidState().isEmpty());
     }
 
     private static boolean free(ServerLevel level, BlockPos pos) {
         if (!level.isLoaded(pos)) return false;
         var state = level.getBlockState(pos);
-        return state.getCollisionShape(level, pos).isEmpty() && (state.isAir() || state.canBeReplaced());
+        return state.getCollisionShape(level, pos).isEmpty()
+                && state.getFluidState().isEmpty()
+                && (state.isAir() || state.canBeReplaced());
     }
 
     private static boolean freeOrWater(ServerLevel level, BlockPos pos) {
@@ -1252,10 +1409,69 @@ final class BuildOffice extends SavedData {
         return dx * dx + dy * dy + dz * dz <= REACH * REACH;
     }
 
+    private static void updateMoveProgress(ServerLevel level, Worker worker) {
+        var v = worker.villager;
+        double dx = v.getX() - worker.lastX;
+        double dy = v.getY() - worker.lastY;
+        double dz = v.getZ() - worker.lastZ;
+        if (dx * dx + dy * dy + dz * dz < 0.0025) {
+            worker.stuckTicks++;
+        } else {
+            worker.stuckTicks = 0;
+            worker.lastX = v.getX();
+            worker.lastY = v.getY();
+            worker.lastZ = v.getZ();
+        }
+    }
+
+    private static boolean noNonScaffoldCollision(ServerLevel level, AABB box) {
+        int minX = Mth.floor(box.minX + 1e-6);
+        int minY = Mth.floor(box.minY + 1e-6);
+        int minZ = Mth.floor(box.minZ + 1e-6);
+        int maxX = Mth.floor(box.maxX - 1e-6);
+        int maxY = Mth.floor(box.maxY - 1e-6);
+        int maxZ = Mth.floor(box.maxZ - 1e-6);
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    BlockPos p = new BlockPos(x, y, z);
+                    if (!level.isLoaded(p)) return false;
+                    var state = level.getBlockState(p);
+                    if (state.is(GeneratedMod.SCAFFOLD.get())) continue;
+                    var shape = state.getCollisionShape(level, p);
+                    if (shape.isEmpty()) continue;
+                    for (AABB aabb : shape.toAabbs()) {
+                        if (aabb.move(x, y, z).intersects(box)) return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static void unstuckIfClipping(ServerLevel level, Villager villager) {
+        BlockPos feet = villager.blockPosition();
+        boolean onScaffold = level.getBlockState(feet).is(GeneratedMod.SCAFFOLD.get())
+                || level.getBlockState(feet.below()).is(GeneratedMod.SCAFFOLD.get());
+        var box = villager.getBoundingBox();
+        if (onScaffold ? noNonScaffoldCollision(level, box) : level.noCollision(box)) return;
+        for (double dy : new double[]{0.55, 1.02, 0.0}) {
+            for (double ox : new double[]{0.0, 0.35, -0.35}) {
+                for (double oz : new double[]{0.0, 0.35, -0.35}) {
+                    var moved = box.move(ox, dy, oz);
+                    if (onScaffold ? noNonScaffoldCollision(level, moved) : level.noCollision(moved)) {
+                        villager.setPos(villager.getX() + ox, villager.getY() + dy, villager.getZ() + oz);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     private void moveWorker(ServerLevel level, ServerPlayer owner, Job job, Worker worker, long now) {
         var villager = worker.villager;
 
-        // Horizontal sky bridge mode: walk along placed bridge blocks and extend step-by-step.
+        // Horizontal sky/water bridge mode: walk along anchor & placed bridge blocks step-by-step.
         if (!worker.bridgeSteps.isEmpty() && worker.standing != null) {
             moveAndBuildBridge(level, owner, job, worker, now);
             return;
@@ -1287,24 +1503,38 @@ final class BuildOffice extends SavedData {
     private void moveAndBuildBridge(ServerLevel level, ServerPlayer owner, Job job, Worker worker, long now) {
         var v = worker.villager;
         BlockPos nextStep = null;
-        BlockPos walkTarget = worker.bridgeSteps.getFirst().above();
+        BlockPos walkTarget = worker.bridgeAnchor != null
+                ? worker.bridgeAnchor
+                : findAdjacentStand(level, worker.bridgeSteps.getFirst().above());
+        int placedCount = 0;
         for (BlockPos b : worker.bridgeSteps) {
             if (!level.getBlockState(b).is(GeneratedMod.SCAFFOLD.get())) {
                 nextStep = b;
                 break;
             }
             walkTarget = b.above();
+            placedCount++;
         }
 
-        // First walk along existing floor / placed bridge toward walkTarget.
-        double hdx = walkTarget.getX() + 0.5 - v.getX();
-        double hdz = walkTarget.getZ() + 0.5 - v.getZ();
-        if (hdx * hdx + hdz * hdz > 0.45) {
-            if (worker.path.isEmpty() && now >= worker.nextPath) planPathTo(level, worker, walkTarget, now);
-            if (!worker.path.isEmpty()) {
-                followPath(level, worker, walkTarget);
-            } else {
-                stepGrounded(level, v, walkTarget.getX() + 0.5, walkTarget.getY(), walkTarget.getZ() + 0.5);
+        if (walkTarget != null) {
+            double hdx = walkTarget.getX() + 0.5 - v.getX();
+            double hdz = walkTarget.getZ() + 0.5 - v.getZ();
+            double hDistSq = hdx * hdx + hdz * hdz;
+            if (hDistSq > 0.25 || Math.abs(walkTarget.getY() - v.getY()) > 0.6) {
+                if (placedCount == 0 && worker.bridgeAnchor != null && hDistSq > 2.25) {
+                    if (worker.path.isEmpty() && now >= worker.nextPath) planPathTo(level, worker, walkTarget, now);
+                    followPath(level, worker, walkTarget);
+                } else {
+                    if (worker.path.isEmpty() && now >= worker.nextPath && !stands(level, v.blockPosition())) {
+                        planPathTo(level, worker, walkTarget, now);
+                    }
+                    if (!worker.path.isEmpty()) {
+                        followPath(level, worker, walkTarget);
+                    } else if (hDistSq <= 4.5) {
+                        double sy = standSurfaceY(level, walkTarget);
+                        stepGrounded(level, worker, walkTarget.getX() + 0.5, sy > -4096.0 ? sy : walkTarget.getY(), walkTarget.getZ() + 0.5);
+                    }
+                }
             }
         }
 
@@ -1317,11 +1547,19 @@ final class BuildOffice extends SavedData {
                 placeTempScaffold(level, owner, job, worker, nextStep);
                 worker.scaffoldTicks = 4;
             }
+        } else if (nextStep == null && worker.towerBase != null) {
+            double hdx = worker.towerBase.getX() + 0.5 - v.getX();
+            double hdz = worker.towerBase.getZ() + 0.5 - v.getZ();
+            if (hdx * hdx + hdz * hdz <= 2.25) {
+                worker.bridgeSteps.clear();
+                worker.bridgeAnchor = null;
+                worker.path.clear();
+            }
         }
     }
 
     private static BlockPos findAdjacentStand(ServerLevel level, BlockPos center) {
-        for (int dy = 0; dy >= -1; dy--) {
+        for (int dy : new int[]{1, 0, -1}) {
             for (var dir : Direction.Plane.HORIZONTAL) {
                 BlockPos adj = center.relative(dir).offset(0, dy, 0);
                 if (stands(level, adj)) return adj;
@@ -1340,12 +1578,6 @@ final class BuildOffice extends SavedData {
         double dx = tx - v.getX();
         double dz = tz - v.getZ();
         double horiz = Math.sqrt(dx * dx + dz * dz);
-        if (horiz > 0.15) {
-            faceTowards(v, dx, dz);
-            double sx = dx / horiz * Math.min(WALK, horiz);
-            double sz = dz / horiz * Math.min(WALK, horiz);
-            v.setPos(v.getX() + sx, v.getY(), v.getZ() + sz);
-        }
 
         BlockPos nextMissing = null;
         int highestSolidY = base.getY() - 1;
@@ -1361,9 +1593,27 @@ final class BuildOffice extends SavedData {
 
         double targetY = Math.min(topStand.getY(), highestSolidY + 1.0);
         if (v.getY() < targetY - 0.05) {
-            v.setPos(v.getX(), Math.min(targetY, v.getY() + CLIMB), v.getZ());
+            double stepUp = Math.min(CLIMB, targetY - v.getY());
+            if (noNonScaffoldCollision(level, v.getBoundingBox().move(0, stepUp, 0))) {
+                v.setPos(v.getX(), v.getY() + stepUp, v.getZ());
+            }
         } else if (v.getY() > targetY + 0.05) {
-            v.setPos(v.getX(), Math.max(targetY, v.getY() - CLIMB), v.getZ());
+            double stepDown = Math.min(CLIMB, v.getY() - targetY);
+            if (noNonScaffoldCollision(level, v.getBoundingBox().move(0, -stepDown, 0))) {
+                v.setPos(v.getX(), v.getY() - stepDown, v.getZ());
+            }
+        }
+
+        if (horiz > 0.15) {
+            faceTowards(v, dx, dz);
+            double sx = dx / horiz * Math.min(WALK, horiz);
+            double sz = dz / horiz * Math.min(WALK, horiz);
+            var box = v.getBoundingBox();
+            if (level.noCollision(box.move(sx, 0, sz))) {
+                v.setPos(v.getX() + sx, v.getY(), v.getZ() + sz);
+            } else if (level.noCollision(box.move(sx, 0.55, sz))) {
+                v.setPos(v.getX() + sx, v.getY() + 0.55, v.getZ() + sz);
+            }
         }
 
         if (nextMissing != null && job.scaffolds.size() < MAX_SCAFFOLD) {
@@ -1372,8 +1622,12 @@ final class BuildOffice extends SavedData {
                 return;
             }
             if (v.getEyePosition().distanceToSqr(nextMissing.getX() + 0.5, nextMissing.getY() + 0.5, nextMissing.getZ() + 0.5) <= (REACH + 0.6) * (REACH + 0.6)) {
-                if (v.getY() < nextMissing.getY() + 1.0 && Math.abs(v.getX() - tx) < 0.7 && Math.abs(v.getZ() - tz) < 0.7) {
-                    v.setPos(tx, nextMissing.getY() + 1.0, tz);
+                double standY = nextMissing.getY() + 1.0;
+                if (v.getY() < standY && Math.abs(v.getX() - tx) < 0.7 && Math.abs(v.getZ() - tz) < 0.7) {
+                    var standBox = v.getBoundingBox().move(tx - v.getX(), standY - v.getY(), tz - v.getZ());
+                    if (level.noCollision(standBox)) {
+                        v.setPos(tx, standY, tz);
+                    }
                 }
                 if (placeTempScaffold(level, owner, job, worker, nextMissing)) {
                     worker.scaffoldTicks = 4;
@@ -1414,6 +1668,7 @@ final class BuildOffice extends SavedData {
             }
             if (worker.standing != null) activeColumns.add(BlockPos.asLong(worker.standing.getX(), 0, worker.standing.getZ()));
             if (worker.towerBase != null) activeColumns.add(BlockPos.asLong(worker.towerBase.getX(), 0, worker.towerBase.getZ()));
+            if (worker.bridgeAnchor != null) activeColumns.add(BlockPos.asLong(worker.bridgeAnchor.getX(), 0, worker.bridgeAnchor.getZ()));
             for (var b : worker.bridgeSteps) activeColumns.add(BlockPos.asLong(b.getX(), 0, b.getZ()));
         }
 
@@ -1448,29 +1703,38 @@ final class BuildOffice extends SavedData {
         if (worker.path.isEmpty()) {
             double hDistSq = (goal.getX() + 0.5 - villager.getX()) * (goal.getX() + 0.5 - villager.getX())
                     + (goal.getZ() + 0.5 - villager.getZ()) * (goal.getZ() + 0.5 - villager.getZ());
-            if (hDistSq <= 4.0 && Math.abs(goal.getY() - villager.getY()) <= 1.2) {
-                stepGrounded(level, villager, goal.getX() + 0.5, goal.getY(), goal.getZ() + 0.5);
+            if (hDistSq <= 4.0 && Math.abs(goal.getY() - villager.getY()) <= 1.25) {
+                double sy = standSurfaceY(level, goal);
+                stepGrounded(level, worker, goal.getX() + 0.5, sy > -4096.0 ? sy : goal.getY(), goal.getZ() + 0.5);
             }
             return;
         }
         int index = Math.min(worker.pathIndex, worker.path.size() - 1);
         var waypoint = worker.path.get(index);
+        if (!walkable(level, waypoint) && !wetWalkable(level, waypoint)) {
+            worker.path.clear();
+            worker.nextPath = 0;
+            return;
+        }
+        double sy = standSurfaceY(level, waypoint);
+        double targetY = sy > -4096.0 ? sy : waypoint.getY();
         double dx = waypoint.getX() + 0.5 - villager.getX();
         double dz = waypoint.getZ() + 0.5 - villager.getZ();
-        double dy = waypoint.getY() - villager.getY();
-        if (dx * dx + dz * dz < 0.2 && Math.abs(dy) < 0.6) {
+        double dy = targetY - villager.getY();
+        if (dx * dx + dz * dz < 0.22 && Math.abs(dy) < 0.65) {
             if (index + 1 < worker.path.size()) {
                 worker.pathIndex = index + 1;
                 return;
             }
-            stepGrounded(level, villager, goal.getX() + 0.5, goal.getY(), goal.getZ() + 0.5);
+            double goalY = standSurfaceY(level, goal);
+            stepGrounded(level, worker, goal.getX() + 0.5, goalY > -4096.0 ? goalY : goal.getY(), goal.getZ() + 0.5);
             return;
         }
-        stepGrounded(level, villager, waypoint.getX() + 0.5, waypoint.getY(), waypoint.getZ() + 0.5);
+        stepGrounded(level, worker, waypoint.getX() + 0.5, targetY, waypoint.getZ() + 0.5);
     }
 
     private void planPathTo(ServerLevel level, Worker worker, BlockPos goal, long now) {
-        worker.nextPath = now + 30;
+        worker.nextPath = now + 20;
         worker.path.clear();
         worker.pathIndex = 0;
         if (goal == null) return;
@@ -1480,12 +1744,22 @@ final class BuildOffice extends SavedData {
         if (path != null && !path.isEmpty()) worker.path.addAll(path);
     }
 
-    private List<BlockPos> findPath(ServerLevel level, BlockPos start, BlockPos goal) {
-        if (!walkable(level, start)) {
-            if (walkable(level, start.below())) start = start.below();
-            else if (walkable(level, start.above())) start = start.above();
-            else return null;
+    private List<BlockPos> findPath(ServerLevel level, BlockPos rawStart, BlockPos goal) {
+        BlockPos start = snapStartPos(level, rawStart);
+        boolean startWet = false;
+        if (start == null) {
+            if (wetWalkable(level, rawStart)) {
+                start = rawStart;
+                startWet = true;
+            } else if (wetWalkable(level, rawStart.above())) {
+                start = rawStart.above();
+                startWet = true;
+            } else {
+                return null;
+            }
         }
+        if (start.equals(goal)) return List.of(goal);
+
         var costs = new HashMap<Long, Double>();
         var parents = new HashMap<Long, BlockPos>();
         var queue = new PriorityQueue<Step>(Comparator.comparingDouble(Step::score));
@@ -1502,10 +1776,13 @@ final class BuildOffice extends SavedData {
             double base = costs.getOrDefault(pos.asLong(), Double.MAX_VALUE);
             if (pos.equals(goal)) return rebuild(parents, start, goal);
 
-            double dGoal = pos.distSqr(goal);
-            if (dGoal < bestPartialDist) {
-                bestPartialDist = dGoal;
-                bestPartial = pos;
+            boolean posWet = !walkable(level, pos);
+            if (!posWet) {
+                double dGoal = pos.distSqr(goal);
+                if (dGoal < bestPartialDist) {
+                    bestPartialDist = dGoal;
+                    bestPartial = pos;
+                }
             }
 
             if (level.getBlockState(pos).is(GeneratedMod.SCAFFOLD.get()) || level.getBlockState(pos.below()).is(GeneratedMod.SCAFFOLD.get())) {
@@ -1525,12 +1802,27 @@ final class BuildOffice extends SavedData {
 
             for (var offset : STEPS) {
                 boolean diagonal = offset[0] != 0 && offset[1] != 0;
-                if (diagonal && (!open(level, pos.offset(offset[0], 0, 0)) || !open(level, pos.offset(0, 0, offset[1])))) continue;
+                if (diagonal) {
+                    BlockPos sideA = pos.offset(offset[0], 0, 0);
+                    BlockPos sideB = pos.offset(0, 0, offset[1]);
+                    if (!open(level, sideA) || !open(level, sideA.above())
+                            || !open(level, sideB) || !open(level, sideB.above())) {
+                        continue;
+                    }
+                }
                 for (int dy = 1; dy >= -1; dy--) {
+                    // Forbid diagonal step-ups/downs so workers never wedge on wall corners.
+                    if (diagonal && dy != 0) continue;
                     var next = pos.offset(offset[0], dy, offset[1]);
-                    if (!walkable(level, next)) continue;
+                    boolean nextDry = walkable(level, next);
+                    boolean nextWet = !nextDry && posWet && dy >= 0 && wetWalkable(level, next);
+                    // Strictly prevent dry -> wet transitions so villagers NEVER walk onto the seabed!
+                    if (!nextDry && !nextWet) continue;
                     if (dy > 0 && !open(level, pos.above(2))) continue;
-                    double cost = base + (diagonal ? 1.5 : 1.0) + (dy > 0 ? 1.0 : 0);
+                    if (dy < 0 && !open(level, next.above(2))) continue;
+
+                    double wetPenalty = nextWet ? 25.0 : 0.0;
+                    double cost = base + (diagonal ? 1.5 : 1.0) + (dy > 0 ? 1.0 : 0) + wetPenalty;
                     long key = next.asLong();
                     if (cost >= costs.getOrDefault(key, Double.MAX_VALUE)) continue;
                     costs.put(key, cost);
@@ -1539,7 +1831,21 @@ final class BuildOffice extends SavedData {
                 }
             }
         }
-        return bestPartial.equals(start) ? null : rebuild(parents, start, bestPartial);
+        return bestPartial.equals(start) && !startWet ? null : rebuild(parents, start, bestPartial);
+    }
+
+    private static BlockPos snapStartPos(ServerLevel level, BlockPos rawStart) {
+        for (int dy : new int[]{0, 1, -1}) {
+            BlockPos cand = rawStart.offset(0, dy, 0);
+            if (walkable(level, cand)) return cand;
+        }
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            for (int dy : new int[]{0, 1, -1}) {
+                BlockPos cand = rawStart.relative(dir).offset(0, dy, 0);
+                if (walkable(level, cand)) return cand;
+            }
+        }
+        return null;
     }
 
     private static List<BlockPos> rebuild(Map<Long, BlockPos> parents, BlockPos start, BlockPos goal) {
@@ -1557,40 +1863,70 @@ final class BuildOffice extends SavedData {
         return stands(level, pos);
     }
 
-    private static void stepGrounded(ServerLevel level, Villager villager, double tx, double ty, double tz) {
+    private static void stepGrounded(ServerLevel level, Worker worker, double tx, double ty, double tz) {
+        var villager = worker.villager;
+        unstuckIfClipping(level, villager);
+
         double dx = tx - villager.getX(), dz = tz - villager.getZ(), dy = ty - villager.getY();
         double horizontal = Math.sqrt(dx * dx + dz * dz);
         if (horizontal < 0.05 && Math.abs(dy) < 0.05) {
-            villager.setPos(tx, ty, tz);
+            var snapBox = villager.getBoundingBox().move(tx - villager.getX(), ty - villager.getY(), tz - villager.getZ());
+            if (level.noCollision(snapBox)) villager.setPos(tx, ty, tz);
             return;
         }
         if (horizontal > 0.15) faceTowards(villager, dx, dz);
 
         BlockPos feet = villager.blockPosition();
-        if (horizontal < 0.6 && (level.getBlockState(feet).is(GeneratedMod.SCAFFOLD.get())
+        if (horizontal < 0.75 && (level.getBlockState(feet).is(GeneratedMod.SCAFFOLD.get())
                 || level.getBlockState(feet.below()).is(GeneratedMod.SCAFFOLD.get()))) {
             double nextY = villager.getY() + Mth.clamp(dy, -CLIMB, CLIMB);
-            villager.setPos(villager.getX() + dx * 0.4, nextY, villager.getZ() + dz * 0.4);
-            return;
+            double shiftX = horizontal > 1e-4 ? dx * 0.4 : 0;
+            double shiftZ = horizontal > 1e-4 ? dz * 0.4 : 0;
+            var climbBox = villager.getBoundingBox().move(shiftX, nextY - villager.getY(), shiftZ);
+            if (noNonScaffoldCollision(level, climbBox)) {
+                villager.setPos(villager.getX() + shiftX, nextY, villager.getZ() + shiftZ);
+                return;
+            }
         }
 
         double stepX = horizontal > 1e-4 ? dx / horizontal * Math.min(WALK, horizontal) : 0;
         double stepZ = horizontal > 1e-4 ? dz / horizontal * Math.min(WALK, horizontal) : 0;
         var box = villager.getBoundingBox();
 
-        if (dy > 0.1 && !level.noCollision(box.move(stepX, 0, stepZ)) && level.noCollision(box.move(stepX, 1.05, stepZ))) {
-            villager.setPos(villager.getX() + stepX, Math.min(ty, villager.getY() + 0.5), villager.getZ() + stepZ);
-            return;
-        }
+        // 1. Normal unobstructed horizontal walk
         if (level.noCollision(box.move(stepX, 0, stepZ))) {
             double nextY = villager.getY();
-            if (Math.abs(dy) <= 0.35 && horizontal <= 0.6) nextY = ty;
+            if (Math.abs(dy) <= 0.35 && horizontal <= 0.6 && level.noCollision(box.move(stepX, ty - villager.getY(), stepZ))) {
+                nextY = ty;
+            }
             villager.setPos(villager.getX() + stepX, nextY, villager.getZ() + stepZ);
             return;
         }
-        if (level.noCollision(box.move(stepX, 0, 0))) {
+
+        // 2. Half-block / slab / path step-up cleanly without half-height clipping
+        if (dy > 0.02 && level.noCollision(box.move(stepX, 0.55, stepZ))) {
+            double nextY = Math.min(Math.max(ty, villager.getY() + 0.52), villager.getY() + 0.55);
+            if (level.noCollision(box.move(stepX, nextY - villager.getY(), stepZ))) {
+                villager.setPos(villager.getX() + stepX, nextY, villager.getZ() + stepZ);
+                return;
+            }
+        }
+
+        // 3. Full 1-block step-up: climb straight up cleanly first before shifting onto the ledge!
+        boolean inWater = !level.getBlockState(feet).getFluidState().isEmpty();
+        if ((dy > 0.08 || inWater) && level.noCollision(box.move(stepX, 1.02, stepZ))) {
+            double climbAmt = Math.min(0.56, Math.max(0.35, ty - villager.getY() + 0.03));
+            if (level.noCollision(box.move(0, climbAmt, 0))) {
+                villager.setPos(villager.getX(), villager.getY() + climbAmt, villager.getZ());
+                worker.jumpingTicks = 2;
+                return;
+            }
+        }
+
+        // 4. Axis slide along walls so diagonal pushes never freeze the worker
+        if (Math.abs(stepX) > 1e-4 && level.noCollision(box.move(stepX, 0, 0))) {
             villager.setPos(villager.getX() + stepX, villager.getY(), villager.getZ());
-        } else if (level.noCollision(box.move(0, 0, stepZ))) {
+        } else if (Math.abs(stepZ) > 1e-4 && level.noCollision(box.move(0, 0, stepZ))) {
             villager.setPos(villager.getX(), villager.getY(), villager.getZ() + stepZ);
         }
     }
@@ -1635,10 +1971,10 @@ final class BuildOffice extends SavedData {
             return new Outcome("support", false);
         }
         if (!level.isUnobstructed(state, pos, CollisionContext.empty())) {
+            var blockBox = new AABB(pos);
             for (var other : job.workers) {
-                if (other != worker && other.villager.getBoundingBox().intersects(new AABB(pos))) {
-                    other.standing = null;
-                    other.path.clear();
+                if (other.villager.getBoundingBox().intersects(blockBox)) {
+                    other.resetNav();
                     return new Outcome("occupied_worker", false);
                 }
             }
