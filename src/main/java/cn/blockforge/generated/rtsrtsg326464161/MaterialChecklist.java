@@ -29,8 +29,9 @@ final class MaterialChecklist {
         Map<Item, Integer> counts = new IdentityHashMap<>();
         for (BlockState state : states) {
             Item item = state.getBlock().asItem();
-            if (item == Items.AIR) continue;
-            counts.merge(item, 1, Integer::sum);
+            int n = BuildOffice.requiredItemCount(state);
+            if (item == Items.AIR || n <= 0) continue;
+            counts.merge(item, n, Integer::sum);
         }
         if (counts.isEmpty()) return;
 

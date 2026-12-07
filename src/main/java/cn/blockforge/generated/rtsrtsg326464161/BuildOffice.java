@@ -24,11 +24,17 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.GameMasterBlock;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.phys.AABB;
@@ -79,6 +85,16 @@ final class BuildOffice extends SavedData {
     private record Upload(ServerLevel level, Wire.Action action, LinkedHashMap<BlockPos, BlockState> cells, long opened) {}
     private record Source(BlockPos pos, Direction side, int slot, IItemHandler handler) {}
     private record Step(BlockPos pos, double score) {}
+    private static final class InFlightOrder {
+        int count;
+        int baselineChestCount;
+        final long expiresAt;
+        InFlightOrder(int count, int baselineChestCount, long expiresAt) {
+            this.count = count;
+            this.baselineChestCount = baselineChestCount;
+            this.expiresAt = expiresAt;
+        }
+    }
     private record Outcome(String reason, boolean placed) {
         static final Outcome PLACED = new Outcome(null, true), READY = new Outcome(null, false);
     }
@@ -96,6 +112,8 @@ final class BuildOffice extends SavedData {
         final List<Worker> workers = new ArrayList<>();
         final Set<BlockPos> scaffolds = new LinkedHashSet<>();
         final Map<BlockPos, BlockState> scaffoldOriginals = new HashMap<>();
+        final Map<Item, InFlightOrder> inFlightOrders = new IdentityHashMap<>();
+        final List<ItemStack> pendingRefundItems = new ArrayList<>();
         long supplyTick = -1;
         long lastWarehouseOrderTick = -1000;
         String reason = "working";
@@ -205,6 +223,32 @@ final class BuildOffice extends SavedData {
             return total;
         }
 
+        boolean consumeCount(Item item, int amount) {
+            if (amount <= 0) return true;
+            if (countOf(item) < amount) return false;
+            int left = amount;
+            for (int i = 0; i < BACKPACK_SLOTS && left > 0; i++) {
+                if (!backpack[i].isEmpty() && backpack[i].is(item)) {
+                    int take = Math.min(left, backpack[i].getCount());
+                    backpack[i].shrink(take);
+                    left -= take;
+                    if (backpack[i].isEmpty()) backpack[i] = ItemStack.EMPTY;
+                }
+            }
+            return left == 0;
+        }
+
+        boolean canFitAtLeastOne(Item item) {
+            ItemStack probe = new ItemStack(item);
+            if (probe.isEmpty()) return false;
+            int max = probe.getMaxStackSize();
+            for (var s : backpack) {
+                if (s.isEmpty()) return true;
+                if (ItemStack.isSameItemSameComponents(s, probe) && s.getCount() < max) return true;
+            }
+            return false;
+        }
+
         boolean hasEmptyOrPartialSlot() {
             for (var s : backpack) {
                 if (s.isEmpty() || s.getCount() < s.getMaxStackSize()) return true;
@@ -247,6 +291,9 @@ final class BuildOffice extends SavedData {
         if (level.getBlockEntity(msg.pos()) instanceof WorkstationBlockEntity be) {
             be.setWorkshopName(msg.name());
             p.displayClientMessage(GeneratedMod.text("named", be.effectiveAddress()), true);
+            if (msg.reopen()) {
+                PacketDistributor.sendToPlayer(p, GeneratedMod.buildOpenPayload(level, msg.pos()));
+            }
         }
     }
 
@@ -392,7 +439,7 @@ final class BuildOffice extends SavedData {
         int maxX = Integer.MIN_VALUE, maxY = maxX, maxZ = maxX;
         for (var entry : upload.cells.entrySet()) {
             var pos = entry.getKey();
-            var state = entry.getValue();
+            var state = normalizeForContract(level, pos, entry.getValue());
             minX = Math.min(minX, pos.getX());
             maxX = Math.max(maxX, pos.getX());
             minY = Math.min(minY, pos.getY());
@@ -403,6 +450,19 @@ final class BuildOffice extends SavedData {
             if (!canContract(level, pos, state)) {
                 respond(p, null, "manual_only");
                 return;
+            }
+            // Deduplicate upper half of doors/tall plants and head of beds when paired lower/foot is in the plan.
+            if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                    && state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER) {
+                var lower = upload.cells.get(pos.below());
+                if (lower != null && lower.is(state.getBlock())) continue;
+            }
+            if (state.hasProperty(BlockStateProperties.BED_PART)
+                    && state.getValue(BlockStateProperties.BED_PART) == BedPart.HEAD
+                    && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+                var footPos = pos.relative(state.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite());
+                var foot = upload.cells.get(footPos);
+                if (foot != null && foot.is(state.getBlock())) continue;
             }
             job.addCell(new Cell(pos, state));
         }
@@ -447,11 +507,12 @@ final class BuildOffice extends SavedData {
         if (!(level.getBlockEntity(job.origin) instanceof WorkstationBlockEntity be)) return;
         if (be.getLinkedFreqId() == null) return;
 
-        // Compute net missing materials = total required in remaining cells - currently available in 8-block supply chests & worker backpacks.
-        Map<Item, Integer> needed = new IdentityHashMap<>();
+        // Preserve blueprint lowest-Y priority order when ordering materials.
+        Map<Item, Integer> needed = new LinkedHashMap<>();
         for (var cell : job.cells) {
             Item item = cell.state().getBlock().asItem();
-            if (item != Items.AIR) needed.merge(item, 1, Integer::sum);
+            int count = requiredItemCount(cell.state());
+            if (item != Items.AIR && count > 0) needed.merge(item, count, Integer::sum);
         }
         for (var worker : job.workers) {
             for (var stack : worker.backpack) {
@@ -460,44 +521,70 @@ final class BuildOffice extends SavedData {
                 }
             }
         }
-        subtractChestStock(level, owner, job.origin, needed);
+        Map<Item, Integer> chestStock = collectChestStock(level, owner, job.origin);
+        for (var it = job.inFlightOrders.entrySet().iterator(); it.hasNext();) {
+            var entry = it.next();
+            InFlightOrder order = entry.getValue();
+            if (now >= order.expiresAt) {
+                it.remove();
+                continue;
+            }
+            int currentChest = chestStock.getOrDefault(entry.getKey(), 0);
+            if (currentChest > order.baselineChestCount) {
+                order.count -= (currentChest - order.baselineChestCount);
+            }
+            order.baselineChestCount = currentChest;
+            if (order.count <= 0) {
+                it.remove();
+            } else {
+                int inFlight = order.count;
+                needed.computeIfPresent(entry.getKey(), (k, v) -> v > inFlight ? v - inFlight : null);
+            }
+        }
+        for (var chestEntry : chestStock.entrySet()) {
+            int count = chestEntry.getValue();
+            needed.computeIfPresent(chestEntry.getKey(), (k, v) -> v > count ? v - count : null);
+        }
         if (needed.isEmpty()) return;
 
         job.lastWarehouseOrderTick = now;
         try {
-            boolean dispatched = CreateLogisticsBridge.requestMaterials(
+            Map<Item, Integer> ordered = CreateLogisticsBridge.requestMaterials(
                     level,
                     be.getLinkedTickerPos(),
                     be.getLinkedFreqId(),
                     be.effectiveAddress(),
                     needed
             );
-            if (dispatched) {
+            if (!ordered.isEmpty()) {
+                for (var ord : ordered.entrySet()) {
+                    int curChest = chestStock.getOrDefault(ord.getKey(), 0);
+                    job.inFlightOrders.compute(ord.getKey(), (k, prev) ->
+                            new InFlightOrder((prev == null ? 0 : prev.count) + ord.getValue(), curChest, now + 600));
+                }
                 owner.displayClientMessage(GeneratedMod.text("warehouse.ordered", be.effectiveAddress()), true);
             }
         } catch (Throwable ignored) { }
     }
 
-    private static void subtractChestStock(ServerLevel level, ServerPlayer owner, BlockPos origin, Map<Item, Integer> needed) {
-        if (needed.isEmpty()) return;
+    private static Map<Item, Integer> collectChestStock(ServerLevel level, ServerPlayer owner, BlockPos origin) {
+        Map<Item, Integer> stock = new IdentityHashMap<>();
         Direction[] sides = {null, Direction.UP, Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
         Set<IItemHandler> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         for (var off : SUPPLY_OFFSETS) {
             var pos = origin.offset(off);
-            if (!level.isLoaded(pos) || !level.mayInteract(owner, pos) || level.getBlockState(pos).isAir()) continue;
+            if (!level.isLoaded(pos) || (owner != null && !level.mayInteract(owner, pos)) || level.getBlockState(pos).isAir()) continue;
             for (var side : sides) {
                 IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
                 if (handler == null || !visited.add(handler)) continue;
                 int size = handler.getSlots();
                 for (int slot = 0; slot < size; slot++) {
                     ItemStack s = handler.getStackInSlot(slot);
-                    if (s.isEmpty() || !needed.containsKey(s.getItem())) continue;
-                    int count = s.getCount();
-                    needed.computeIfPresent(s.getItem(), (k, v) -> v > count ? v - count : null);
-                    if (needed.isEmpty()) return;
+                    if (!s.isEmpty()) stock.merge(s.getItem(), s.getCount(), Integer::sum);
                 }
             }
         }
+        return stock;
     }
 
     private static int countEmeralds(ServerPlayer p) {
@@ -535,25 +622,56 @@ final class BuildOffice extends SavedData {
         inv.setChanged();
     }
 
+    private static BlockState normalizeForContract(ServerLevel level, BlockPos pos, BlockState state) {
+        BlockState out = state;
+        if (out.hasProperty(BlockStateProperties.WATERLOGGED) && out.getValue(BlockStateProperties.WATERLOGGED)) {
+            if (!level.isLoaded(pos) || !level.getFluidState(pos).is(FluidTags.WATER)) {
+                out = out.setValue(BlockStateProperties.WATERLOGGED, false);
+            }
+        }
+        if (out.hasProperty(BlockStateProperties.EXTENDED)) out = out.setValue(BlockStateProperties.EXTENDED, false);
+        if (out.hasProperty(BlockStateProperties.POWERED)) out = out.setValue(BlockStateProperties.POWERED, false);
+        if (out.hasProperty(BlockStateProperties.LIT)) {
+            out = out.setValue(BlockStateProperties.LIT, out.getBlock().defaultBlockState().getValue(BlockStateProperties.LIT));
+        }
+        if (out.hasProperty(BlockStateProperties.LEVEL_CAULDRON)) {
+            return Blocks.CAULDRON.defaultBlockState();
+        }
+        return out;
+    }
+
+    static int requiredItemCount(BlockState state) {
+        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                && state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER) {
+            return 0;
+        }
+        if (state.hasProperty(BlockStateProperties.BED_PART)
+                && state.getValue(BlockStateProperties.BED_PART) == BedPart.HEAD) {
+            return 0;
+        }
+        if (state.getBlock() instanceof SlabBlock && state.getValue(SlabBlock.TYPE) == SlabType.DOUBLE) {
+            return 2;
+        }
+        int c = state.getOptionalValue(BlockStateProperties.CANDLES).orElse(0);
+        if (c > 1) return c;
+        int e = state.getOptionalValue(BlockStateProperties.EGGS).orElse(0);
+        if (e > 1) return e;
+        int l = state.getOptionalValue(BlockStateProperties.LAYERS).orElse(0);
+        if (l > 1) return l;
+        int p = state.getOptionalValue(BlockStateProperties.PICKLES).orElse(0);
+        if (p > 1) return p;
+        return 1;
+    }
+
     static boolean canContract(ServerLevel level, BlockPos pos, BlockState state) {
-        if (state.isAir() || state.hasBlockEntity() || !state.getFluidState().isEmpty()) return false;
+        if (state.isAir() || state.getBlock() instanceof LiquidBlock) return false;
+        if (!state.getFluidState().isEmpty() && !state.hasProperty(BlockStateProperties.WATERLOGGED)) return false;
         if (state.getDestroySpeed(level, pos) < 0) return false;
-        if (!(state.getBlock().asItem() instanceof BlockItem item) || item.getBlock() != state.getBlock()) return false;
-        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF) || state.hasProperty(BlockStateProperties.BED_PART)) return false;
-        if (state.getOptionalValue(BlockStateProperties.EXTENDED).orElse(false)) return false;
-        if (state.getOptionalValue(BlockStateProperties.POWERED).orElse(false)) return false;
-        if (state.getOptionalValue(BlockStateProperties.LEVEL_CAULDRON).map(v -> v > 0).orElse(false)) return false;
-        if (state.getOptionalValue(BlockStateProperties.CANDLES).map(v -> v > 1).orElse(false)) return false;
-        if (state.getOptionalValue(BlockStateProperties.EGGS).map(v -> v > 1).orElse(false)) return false;
-        if (state.getOptionalValue(BlockStateProperties.LAYERS).map(v -> v > 1).orElse(false)) return false;
-        if (state.getOptionalValue(BlockStateProperties.PICKLES).map(v -> v > 1).orElse(false)) return false;
-        var def = state.getBlock().defaultBlockState();
-        if (state.getOptionalValue(BlockStateProperties.LIT)
-                .map(v -> !v.equals(def.getValue(BlockStateProperties.LIT)))
-                .orElse(false)) {
+        if (state.getBlock() instanceof GameMasterBlock || state.getBlock() instanceof ShulkerBoxBlock
+                || state.is(Blocks.SPAWNER) || state.is(Blocks.TRIAL_SPAWNER) || state.is(Blocks.VAULT)) {
             return false;
         }
-        return !(state.getBlock() instanceof SlabBlock && state.getValue(SlabBlock.TYPE) == SlabType.DOUBLE);
+        return state.getBlock().asItem() instanceof BlockItem item && item.getBlock() == state.getBlock();
     }
 
     static void tick(ServerTickEvent.Post event) {
@@ -578,6 +696,7 @@ final class BuildOffice extends SavedData {
                     job.reason = "villager_missing";
                     clearWorkers(level, p, job);
                 } else {
+                    drainPendingRefunds(level, p, job);
                     office.syncWorkers(level, p, job);
                     office.crewTick(level, p, job);
                 }
@@ -592,7 +711,7 @@ final class BuildOffice extends SavedData {
         for (var it = job.workers.iterator(); it.hasNext();) {
             var worker = it.next();
             if (!worker.villager.isAlive() || worker.villager.isRemoved()) {
-                release(level, owner, job.origin, worker);
+                release(level, owner, job, worker);
                 it.remove();
             }
         }
@@ -601,7 +720,7 @@ final class BuildOffice extends SavedData {
             if (!(entity instanceof Villager villager) || !villager.isAlive()) return;
             Worker worker = job.workers.isEmpty() ? null : job.workers.getFirst();
             if (worker == null || worker.villager != villager) {
-                if (worker != null) release(level, owner, job.origin, worker);
+                if (worker != null) release(level, owner, job, worker);
                 job.workers.clear();
                 worker = new Worker(villager, false);
                 if (job.hasSavedState) {
@@ -617,7 +736,7 @@ final class BuildOffice extends SavedData {
             return;
         }
         while (job.workers.size() > job.crew) {
-            release(level, owner, job.origin, job.workers.removeLast());
+            release(level, owner, job, job.workers.removeLast());
         }
         if (job.workers.size() < job.crew && level.getGameTime() % 10 == 0) {
             for (int i = job.workers.size(); i < job.crew; i++) {
@@ -689,8 +808,8 @@ final class BuildOffice extends SavedData {
         villager.setCustomNameVisible(true);
     }
 
-    private static void release(ServerLevel level, ServerPlayer owner, BlockPos origin, Worker worker) {
-        returnBackpackToSupplies(level, owner, origin, worker);
+    private static void release(ServerLevel level, ServerPlayer owner, Job job, Worker worker) {
+        returnBackpackToSupplies(level, owner, job, worker);
         if (worker.temporary) {
             worker.villager.discard();
             return;
@@ -702,22 +821,43 @@ final class BuildOffice extends SavedData {
     }
 
     private static void clearWorkers(ServerLevel level, ServerPlayer owner, Job job) {
-        for (var worker : job.workers) release(level, owner, job.origin, worker);
+        for (var worker : job.workers) release(level, owner, job, worker);
         job.workers.clear();
     }
 
-    private static void returnBackpackToSupplies(ServerLevel level, ServerPlayer owner, BlockPos origin, Worker worker) {
+    private static void returnBackpackToSupplies(ServerLevel level, ServerPlayer owner, Job job, Worker worker) {
         for (int i = 0; i < BACKPACK_SLOTS; i++) {
             ItemStack stack = worker.backpack[i];
             if (stack.isEmpty()) continue;
             worker.backpack[i] = ItemStack.EMPTY;
-            ItemStack rem = insertIntoNearbyContainers(level, owner, origin, stack);
+            ItemStack rem = insertIntoNearbyContainers(level, owner, job.origin, stack);
             if (!rem.isEmpty()) {
                 if (owner != null) {
                     owner.getInventory().placeItemBackInInventory(rem);
                 } else {
-                    net.minecraft.world.Containers.dropItemStack(level, origin.getX() + 0.5, origin.getY() + 1.0, origin.getZ() + 0.5, rem);
+                    job.pendingRefundItems.add(rem.copy());
                 }
+            }
+        }
+    }
+
+    private static void drainPendingRefunds(ServerLevel level, ServerPlayer owner, Job job) {
+        if (job.pendingRefundItems.isEmpty()) return;
+        for (var it = job.pendingRefundItems.iterator(); it.hasNext();) {
+            ItemStack stack = it.next();
+            if (stack.isEmpty()) {
+                it.remove();
+                continue;
+            }
+            ItemStack rem = insertIntoNearbyContainers(level, owner, job.origin, stack);
+            if (!rem.isEmpty() && owner != null) {
+                owner.getInventory().placeItemBackInInventory(rem);
+                rem = ItemStack.EMPTY;
+            }
+            if (rem.isEmpty()) {
+                it.remove();
+            } else {
+                stack.setCount(rem.getCount());
             }
         }
     }
@@ -797,7 +937,8 @@ final class BuildOffice extends SavedData {
 
             // Check if survival worker needs to walk back to the workshop's 8-block supply chests to load 3-slot backpack.
             Item neededItem = worker.target.state().getBlock().asItem();
-            if (!owner.getAbilities().instabuild && !worker.hasItem(neededItem)) {
+            int needCount = requiredItemCount(worker.target.state());
+            if (!owner.getAbilities().instabuild && needCount > 0 && worker.countOf(neededItem) < needCount) {
                 if (!worker.restocking) {
                     worker.restocking = true;
                     worker.resetNav();
@@ -809,7 +950,7 @@ final class BuildOffice extends SavedData {
 
             if (worker.restocking) {
                 anyRestocking = true;
-                tickRestocking(level, owner, job, worker, neededItem, now);
+                tickRestocking(level, owner, job, worker, neededItem, needCount, now);
                 continue;
             }
 
@@ -827,23 +968,29 @@ final class BuildOffice extends SavedData {
                 worker.stuckTicks = 0;
             }
 
-            moveWorker(level, owner, job, worker, now);
-
             var cell = worker.target;
-            if (!inReach(worker, cell.pos()) || !isGroundedOrScaffolded(level, worker.villager)) {
-                updateMoveProgress(level, worker);
-                if (worker.stuckTicks > 0 && worker.stuckTicks % 20 == 0) {
-                    unstuckIfClipping(level, worker.villager);
-                    worker.path.clear();
-                    worker.nextPath = 0;
+            boolean readyToBuild = worker.bridgeSteps.isEmpty()
+                    && inReach(worker, cell.pos())
+                    && isGroundedOrScaffolded(level, worker.villager)
+                    && (worker.towerBase == null || Math.abs(worker.villager.getY() - worker.standing.getY()) <= 0.65);
+
+            if (!readyToBuild) {
+                moveWorker(level, owner, job, worker, now);
+                if (!inReach(worker, cell.pos()) || !isGroundedOrScaffolded(level, worker.villager)) {
+                    updateMoveProgress(level, worker);
+                    if (worker.stuckTicks > 0 && worker.stuckTicks % 20 == 0) {
+                        unstuckIfClipping(level, worker.villager);
+                        worker.path.clear();
+                        worker.nextPath = 0;
+                    }
+                    if (worker.stuckTicks >= 80 || ++worker.stall > 260) {
+                        skip(job, cell.pos(), now + 120);
+                        worker.target = null;
+                        worker.resetNav();
+                        worker.stall = 0;
+                    }
+                    continue;
                 }
-                if (worker.stuckTicks >= 80 || ++worker.stall > 260) {
-                    skip(job, cell.pos(), now + 120);
-                    worker.target = null;
-                    worker.resetNav();
-                    worker.stall = 0;
-                }
-                continue;
             }
             worker.stuckTicks = 0;
 
@@ -889,7 +1036,7 @@ final class BuildOffice extends SavedData {
         }
     }
 
-    private void tickRestocking(ServerLevel level, ServerPlayer owner, Job job, Worker worker, Item primaryItem, long now) {
+    private void tickRestocking(ServerLevel level, ServerPlayer owner, Job job, Worker worker, Item primaryItem, int minNeeded, long now) {
         var villager = worker.villager;
         BlockPos supplyGoal = job.origin;
         var cachedSource = job.supplyCache.get(primaryItem);
@@ -932,12 +1079,23 @@ final class BuildOffice extends SavedData {
         }
         worker.restockTicks = 0;
 
-        // 1. First load the primary item needed for current target (up to 1 stack or remaining needed).
-        int loadedPrimary = loadItemIntoBackpack(level, owner, job, worker, primaryItem, now);
-        if (!worker.hasItem(primaryItem) && loadedPrimary == 0) {
-            job.missingUntil.put(primaryItem, now + 60);
-            job.reason = "materials";
-            requestFromLinkedWarehouse(level, owner, job, now);
+        // 1. If backpack is full with other materials, deposit unneeded slots back into nearby chests first.
+        if (!worker.canFitAtLeastOne(primaryItem)) {
+            unloadExcessSlot(level, owner, job, worker, primaryItem);
+        }
+
+        // 2. Load the primary item needed for current target (up to 1 stack or remaining needed).
+        int loadedPrimary = loadItemIntoBackpack(level, owner, job, worker, primaryItem, minNeeded, now);
+        if (worker.countOf(primaryItem) < minNeeded && loadedPrimary == 0) {
+            // Only treat as missing if chests actually lack primaryItem (if backpack still full, unload another slot next try).
+            int inChests = countItemInChests(level, owner, job.origin, primaryItem);
+            if (inChests < minNeeded) {
+                job.missingUntil.put(primaryItem, now + 60);
+                job.reason = "materials";
+                requestFromLinkedWarehouse(level, owner, job, now);
+            } else {
+                unloadExcessSlot(level, owner, job, worker, primaryItem);
+            }
             worker.target = null;
             worker.resetNav();
             worker.restocking = false;
@@ -951,7 +1109,7 @@ final class BuildOffice extends SavedData {
                 Item nextItem = cell.state().getBlock().asItem();
                 if (nextItem == Items.AIR || nextItem == primaryItem) continue;
                 if (job.missingUntil.getOrDefault(nextItem, 0L) > now) continue;
-                loadItemIntoBackpack(level, owner, job, worker, nextItem, now);
+                loadItemIntoBackpack(level, owner, job, worker, nextItem, 1, now);
             }
         }
 
@@ -961,11 +1119,61 @@ final class BuildOffice extends SavedData {
         worker.path.clear();
     }
 
-    private static int loadItemIntoBackpack(ServerLevel level, ServerPlayer owner, Job job, Worker worker, Item item, long now) {
+    private static void unloadExcessSlot(ServerLevel level, ServerPlayer owner, Job job, Worker worker, Item keepItem) {
+        // Pick the slot that does not hold keepItem (preferring items with lowest remaining demand in job.cells).
+        int bestSlot = -1;
+        int lowestDemand = Integer.MAX_VALUE;
+        for (int i = 0; i < BACKPACK_SLOTS; i++) {
+            ItemStack s = worker.backpack[i];
+            if (s.isEmpty() || s.is(keepItem)) continue;
+            int demand = 0;
+            for (var c : job.cells) {
+                if (c.state().getBlock().asItem() == s.getItem()) demand += requiredItemCount(c.state());
+            }
+            if (demand < lowestDemand) {
+                lowestDemand = demand;
+                bestSlot = i;
+            }
+        }
+        if (bestSlot < 0) return;
+        ItemStack toReturn = worker.backpack[bestSlot];
+        worker.backpack[bestSlot] = ItemStack.EMPTY;
+        ItemStack rem = insertIntoNearbyContainers(level, owner, job.origin, toReturn);
+        if (!rem.isEmpty()) {
+            if (owner != null && owner.getInventory().add(rem)) {
+                rem = ItemStack.EMPTY;
+            }
+            if (!rem.isEmpty()) {
+                worker.backpack[bestSlot] = rem;
+            }
+        }
+    }
+
+    private static int countItemInChests(ServerLevel level, ServerPlayer owner, BlockPos origin, Item item) {
+        int total = 0;
+        Direction[] sides = {null, Direction.UP, Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
+        Set<IItemHandler> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (var off : SUPPLY_OFFSETS) {
+            var pos = origin.offset(off);
+            if (!level.isLoaded(pos) || (owner != null && !level.mayInteract(owner, pos)) || level.getBlockState(pos).isAir()) continue;
+            for (var side : sides) {
+                IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+                if (handler == null || !visited.add(handler)) continue;
+                for (int slot = 0; slot < handler.getSlots(); slot++) {
+                    ItemStack s = handler.getStackInSlot(slot);
+                    if (!s.isEmpty() && s.is(item)) total += s.getCount();
+                }
+            }
+        }
+        return total;
+    }
+
+    private static int loadItemIntoBackpack(ServerLevel level, ServerPlayer owner, Job job, Worker worker, Item item, int minNeeded, long now) {
         int neededInJob = 0;
         for (var c : job.cells) {
-            if (c.state().getBlock().asItem() == item) neededInJob++;
+            if (c.state().getBlock().asItem() == item) neededInJob += requiredItemCount(c.state());
         }
+        neededInJob = Math.max(neededInJob, minNeeded);
         int alreadyCarried = worker.countOf(item);
         int want = Math.min(item.getDefaultMaxStackSize(), Math.max(0, neededInJob - alreadyCarried));
         if (want <= 0) return 0;
@@ -1482,7 +1690,9 @@ final class BuildOffice extends SavedData {
             double hdz = worker.standing.getZ() + 0.5 - villager.getZ();
             double hDistSq = hdx * hdx + hdz * hdz;
 
-            if (hDistSq <= 2.25 && villager.getY() >= worker.towerBase.getY() - 1.2) {
+            boolean onScaffold = level.getBlockState(villager.blockPosition()).is(GeneratedMod.SCAFFOLD.get())
+                    || level.getBlockState(villager.blockPosition().below()).is(GeneratedMod.SCAFFOLD.get());
+            if ((hDistSq <= 1.25 && villager.getY() >= worker.towerBase.getY() - 0.35) || (onScaffold && hDistSq <= 2.25)) {
                 climbAndBuildScaffold(level, owner, job, worker);
                 return;
             }
@@ -1613,6 +1823,9 @@ final class BuildOffice extends SavedData {
                 v.setPos(v.getX() + sx, v.getY(), v.getZ() + sz);
             } else if (level.noCollision(box.move(sx, 0.55, sz))) {
                 v.setPos(v.getX() + sx, v.getY() + 0.55, v.getZ() + sz);
+            } else if (level.noCollision(box.move(sx, 1.02, sz)) && level.noCollision(box.move(0, 0.55, 0))) {
+                v.setPos(v.getX(), v.getY() + 0.55, v.getZ());
+                worker.jumpingTicks = 2;
             }
         }
 
@@ -1703,13 +1916,29 @@ final class BuildOffice extends SavedData {
         if (worker.path.isEmpty()) {
             double hDistSq = (goal.getX() + 0.5 - villager.getX()) * (goal.getX() + 0.5 - villager.getX())
                     + (goal.getZ() + 0.5 - villager.getZ()) * (goal.getZ() + 0.5 - villager.getZ());
-            if (hDistSq <= 4.0 && Math.abs(goal.getY() - villager.getY()) <= 1.25) {
+            if (hDistSq <= 4.0 && Math.abs(goal.getY() - villager.getY()) <= 1.25 && stands(level, goal)) {
                 double sy = standSurfaceY(level, goal);
                 stepGrounded(level, worker, goal.getX() + 0.5, sy > -4096.0 ? sy : goal.getY(), goal.getZ() + 0.5);
             }
             return;
         }
         int index = Math.min(worker.pathIndex, worker.path.size() - 1);
+        // Look ahead up to 2 waypoints so sliding/nudging never pulls the worker backward onto a passed tile.
+        int lookMax = Math.min(worker.path.size() - 1, index + 2);
+        for (int k = lookMax; k > index; k--) {
+            BlockPos ahead = worker.path.get(k);
+            if (!walkable(level, ahead) && !wetWalkable(level, ahead)) continue;
+            double aheadSy = standSurfaceY(level, ahead);
+            double aheadY = aheadSy > -4096.0 ? aheadSy : ahead.getY();
+            double adx = ahead.getX() + 0.5 - villager.getX();
+            double adz = ahead.getZ() + 0.5 - villager.getZ();
+            if (adx * adx + adz * adz < 0.30 && Math.abs(aheadY - villager.getY()) < 0.75) {
+                worker.pathIndex = k;
+                index = k;
+                break;
+            }
+        }
+
         var waypoint = worker.path.get(index);
         if (!walkable(level, waypoint) && !wetWalkable(level, waypoint)) {
             worker.path.clear();
@@ -1726,8 +1955,13 @@ final class BuildOffice extends SavedData {
                 worker.pathIndex = index + 1;
                 return;
             }
-            double goalY = standSurfaceY(level, goal);
-            stepGrounded(level, worker, goal.getX() + 0.5, goalY > -4096.0 ? goalY : goal.getY(), goal.getZ() + 0.5);
+            // Only advance beyond final waypoint if it actually reached near goal; avoids wall-bouncing oscillation.
+            if (waypoint.equals(goal) || (waypoint.distSqr(goal) <= 2 && stands(level, goal))) {
+                double goalY = standSurfaceY(level, goal);
+                stepGrounded(level, worker, goal.getX() + 0.5, goalY > -4096.0 ? goalY : goal.getY(), goal.getZ() + 0.5);
+            } else {
+                worker.stuckTicks += 2;
+            }
             return;
         }
         stepGrounded(level, worker, waypoint.getX() + 0.5, targetY, waypoint.getZ() + 0.5);
@@ -1874,7 +2108,7 @@ final class BuildOffice extends SavedData {
             if (level.noCollision(snapBox)) villager.setPos(tx, ty, tz);
             return;
         }
-        if (horizontal > 0.15) faceTowards(villager, dx, dz);
+        if (horizontal > 0.18) faceTowards(villager, dx, dz);
 
         BlockPos feet = villager.blockPosition();
         if (horizontal < 0.75 && (level.getBlockState(feet).is(GeneratedMod.SCAFFOLD.get())
@@ -1893,8 +2127,8 @@ final class BuildOffice extends SavedData {
         double stepZ = horizontal > 1e-4 ? dz / horizontal * Math.min(WALK, horizontal) : 0;
         var box = villager.getBoundingBox();
 
-        // 1. Normal unobstructed horizontal walk
-        if (level.noCollision(box.move(stepX, 0, stepZ))) {
+        // 1. Normal unobstructed horizontal walk (skip when pure vertical climb is needed)
+        if ((horizontal > 0.08 || Math.abs(dy) <= 0.12) && level.noCollision(box.move(stepX, 0, stepZ))) {
             double nextY = villager.getY();
             if (Math.abs(dy) <= 0.35 && horizontal <= 0.6 && level.noCollision(box.move(stepX, ty - villager.getY(), stepZ))) {
                 nextY = ty;
@@ -1981,16 +2215,49 @@ final class BuildOffice extends SavedData {
             return new Outcome("support", false);
         }
 
+        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                && state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER) {
+            var upperCur = level.getBlockState(pos.above());
+            if (!upperCur.isAir() && !upperCur.canBeReplaced() && !upperCur.is(state.getBlock())) {
+                return new Outcome("occupied", false);
+            }
+        }
+        if (state.hasProperty(BlockStateProperties.BED_PART)
+                && state.getValue(BlockStateProperties.BED_PART) == BedPart.FOOT
+                && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            BlockPos headPos = pos.relative(state.getValue(BlockStateProperties.HORIZONTAL_FACING));
+            var headCur = level.getBlockState(headPos);
+            if (!headCur.isAir() && !headCur.canBeReplaced() && !headCur.is(state.getBlock())) {
+                return new Outcome("occupied", false);
+            }
+        }
+
         Item item = state.getBlock().asItem();
+        int needCount = requiredItemCount(state);
         boolean creative = owner.getAbilities().instabuild;
-        if (!creative && !worker.consumeOne(item)) {
+        if (!creative && needCount > 0 && !worker.consumeCount(item, needCount)) {
             return new Outcome("materials", false);
         }
 
         String reason = place(level, owner, pos, state);
         if (reason != null) {
-            if (!creative) worker.insert(new ItemStack(item, 1));
+            if (!creative && needCount > 0) worker.insert(new ItemStack(item, needCount));
             return new Outcome(reason, false);
+        }
+
+        if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                && state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER) {
+            BlockPos up = pos.above();
+            if (level.getBlockState(up).isAir() || level.getBlockState(up).canBeReplaced()) {
+                place(level, owner, up, state.setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER));
+            }
+        } else if (state.hasProperty(BlockStateProperties.BED_PART)
+                && state.getValue(BlockStateProperties.BED_PART) == BedPart.FOOT
+                && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            BlockPos headPos = pos.relative(state.getValue(BlockStateProperties.HORIZONTAL_FACING));
+            if (level.getBlockState(headPos).isAir() || level.getBlockState(headPos).canBeReplaced()) {
+                place(level, owner, headPos, state.setValue(BlockStateProperties.BED_PART, BedPart.HEAD));
+            }
         }
         worker.villager.getLookControl().setLookAt(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
         worker.villager.swing(InteractionHand.MAIN_HAND);
@@ -2036,6 +2303,7 @@ final class BuildOffice extends SavedData {
 
     private void finish(ServerLevel level, ServerPlayer p, UUID ownerId, Job job, String reason) {
         clearWorkers(level, p, job);
+        drainPendingRefunds(level, p, job);
         clearScaffolds(level, job);
         jobs.remove(ownerId);
         setDirty();
@@ -2090,6 +2358,15 @@ final class BuildOffice extends SavedData {
                 if (!state.isAir()) job.addCell(new Cell(BlockPos.of(c.getLong("Pos")), state));
             }
             for (long pos : n.getLongArray("Scaffolds")) job.scaffolds.add(BlockPos.of(pos));
+            for (Tag s : n.getList("ScaffoldOriginals", Tag.TAG_COMPOUND)) {
+                var o = (CompoundTag) s;
+                BlockState orig = NbtUtils.readBlockState(lookup, o.getCompound("State"));
+                job.scaffoldOriginals.put(BlockPos.of(o.getLong("Pos")), orig);
+            }
+            for (Tag r : n.getList("PendingRefunds", Tag.TAG_COMPOUND)) {
+                ItemStack stack = ItemStack.parseOptional(access, (CompoundTag) r);
+                if (!stack.isEmpty()) job.pendingRefundItems.add(stack);
+            }
             office.jobs.put(n.getUUID("Owner"), job);
         }
         return office;
@@ -2128,6 +2405,19 @@ final class BuildOffice extends SavedData {
             int index = 0;
             for (var pos : job.scaffolds) scaffolds[index++] = pos.asLong();
             n.putLongArray("Scaffolds", scaffolds);
+            var origList = new ListTag();
+            job.scaffoldOriginals.forEach((pos, origState) -> {
+                var o = new CompoundTag();
+                o.putLong("Pos", pos.asLong());
+                o.put("State", NbtUtils.writeBlockState(origState));
+                origList.add(o);
+            });
+            n.put("ScaffoldOriginals", origList);
+            var refundList = new ListTag();
+            for (var stack : job.pendingRefundItems) {
+                if (!stack.isEmpty()) refundList.add(stack.save(access));
+            }
+            n.put("PendingRefunds", refundList);
             orders.add(n);
         });
         tag.put("Orders", orders);

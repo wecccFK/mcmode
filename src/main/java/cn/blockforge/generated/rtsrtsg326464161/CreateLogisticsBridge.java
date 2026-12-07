@@ -12,11 +12,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.ChunkPos;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,7 +44,7 @@ final class CreateLogisticsBridge {
                         if (bp.distSqr(center) > maxDistSq) continue;
                         int links = scbe.getRecentSummary().contributingLinks;
                         String name = be.getBlockState().getBlock().getName().getString();
-                        String label = name + " (" + bp.getX() + ", " + bp.getY() + ", " + bp.getZ() + ") [" + links + "链接]";
+                        String label = name + " (" + bp.getX() + ", " + bp.getY() + ", " + bp.getZ() + ") [" + links + "]";
                         out.add(new Candidate(bp.immutable(), scbe.behaviour.freqId, label, links));
                     }
                 }
@@ -73,24 +73,28 @@ final class CreateLogisticsBridge {
         return null;
     }
 
-    static boolean requestMaterials(
+    static Map<Item, Integer> requestMaterials(
             ServerLevel level,
             @Nullable BlockPos tickerPos,
             @Nullable UUID freqId,
             String address,
             Map<Item, Integer> needed
     ) {
-        if (needed.isEmpty() || address == null || address.isBlank()) return false;
+        Map<Item, Integer> ordered = new IdentityHashMap<>();
+        if (needed.isEmpty() || address == null || address.isBlank()) return ordered;
+
         UUID netId = freqId;
         if (tickerPos != null && level.isLoaded(tickerPos) && level.getBlockEntity(tickerPos) instanceof StockCheckingBlockEntity scbe) {
             if (scbe.behaviour != null && scbe.behaviour.freqId != null) {
                 netId = scbe.behaviour.freqId;
             }
         }
-        if (netId == null) return false;
+        if (netId == null) return ordered;
 
         InventorySummary summary = LogisticsManager.getSummaryOfNetwork(netId, true);
-        List<BigItemStack> orderStacks = new ArrayList<>();
+        List<BigItemStack> batch = new ArrayList<>();
+        int packagesSent = 0;
+
         for (var entry : needed.entrySet()) {
             if (entry.getValue() <= 0) continue;
             ItemStack sample = new ItemStack(entry.getKey());
@@ -99,18 +103,33 @@ final class CreateLogisticsBridge {
             if (inStock <= 0) continue;
             int requestCount = Math.min(entry.getValue(), Math.min(inStock, sample.getMaxStackSize() * 4));
             if (requestCount > 0) {
-                orderStacks.add(new BigItemStack(sample, requestCount));
+                batch.add(new BigItemStack(sample, requestCount));
             }
-            if (orderStacks.size() >= 9) break;
+            if (batch.size() >= 9) {
+                if (dispatchBatch(netId, address, batch, ordered)) packagesSent++;
+                batch.clear();
+                if (packagesSent >= 3) break;
+            }
         }
-        if (orderStacks.isEmpty()) return false;
+        if (!batch.isEmpty() && packagesSent < 3) {
+            dispatchBatch(netId, address, batch, ordered);
+        }
+        return ordered;
+    }
 
-        return LogisticsManager.broadcastPackageRequest(
+    private static boolean dispatchBatch(UUID netId, String address, List<BigItemStack> batch, Map<Item, Integer> ordered) {
+        boolean ok = LogisticsManager.broadcastPackageRequest(
                 netId,
                 RequestType.PLAYER,
-                PackageOrderWithCrafts.simple(orderStacks),
+                PackageOrderWithCrafts.simple(List.copyOf(batch)),
                 null,
                 address
         );
+        if (ok) {
+            for (BigItemStack bis : batch) {
+                ordered.merge(bis.stack.getItem(), bis.count, Integer::sum);
+            }
+        }
+        return ok;
     }
 }

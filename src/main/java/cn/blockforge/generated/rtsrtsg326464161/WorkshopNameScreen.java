@@ -6,19 +6,27 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.neoforged.neoforge.network.PacketDistributor;
+import org.jetbrains.annotations.Nullable;
 
 import static cn.blockforge.generated.rtsrtsg326464161.GeneratedMod.text;
 
 final class WorkshopNameScreen extends Screen {
     private final BlockPos pos;
-    private String initialName;
+    private final String initialName;
+    @Nullable
+    private final Screen parent;
     private EditBox input;
     private int x, y, w, h;
 
     WorkshopNameScreen(BlockPos pos, String initialName) {
+        this(pos, initialName, null);
+    }
+
+    WorkshopNameScreen(BlockPos pos, String initialName, @Nullable Screen parent) {
         super(text("naming.title"));
         this.pos = pos;
         this.initialName = initialName == null ? "" : initialName;
+        this.parent = parent;
     }
 
     @Override
@@ -42,9 +50,18 @@ final class WorkshopNameScreen extends Screen {
     private void submit() {
         String value = input.getValue().trim();
         if (!value.isEmpty()) {
-            PacketDistributor.sendToServer(new Wire.Rename(pos, value));
+            PacketDistributor.sendToServer(new Wire.Rename(pos, value, parent != null));
+            if (parent == null && minecraft != null) {
+                minecraft.setScreen(null);
+            }
+            return;
         }
         onClose();
+    }
+
+    @Override
+    public void onClose() {
+        if (minecraft != null) minecraft.setScreen(parent);
     }
 
     @Override

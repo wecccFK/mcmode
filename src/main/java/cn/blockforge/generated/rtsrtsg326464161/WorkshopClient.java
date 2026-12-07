@@ -83,11 +83,15 @@ public final class WorkshopClient {
         }
     }
 
+    @SubscribeEvent static void loggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        last=null; flying=false; selecting=true; rotating=false; clearPlan(); frameCamera=null; brush=DEFAULT_BRUSH;
+        paletteRequested=false; matched=0; status=new Wire.Status(false,0,0,0,0,0,"idle");
+    }
     @SubscribeEvent static void tick(ClientTickEvent.Post event) {
         var mc=Minecraft.getInstance();
         if (last!=mc.level) {
-            last=mc.level; flying=false; clearPlan(); frameCamera=null; brush=DEFAULT_BRUSH; paletteRequested=false;
-            status=new Wire.Status(false,0,0,0,0,0,"idle");
+            last=mc.level; flying=false; selecting=true; rotating=false; clearPlan(); frameCamera=null; brush=DEFAULT_BRUSH;
+            paletteRequested=false; matched=0; status=new Wire.Status(false,0,0,0,0,0,"idle");
         }
         if (mc.player==null||mc.level==null) return;
         if (!mc.player.isAlive()||mc.player.isSpectator()) flying=false;

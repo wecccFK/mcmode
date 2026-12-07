@@ -130,11 +130,11 @@ public final class Wire {
         @Override public Type<OpenNaming> type() { return TYPE; }
     }
 
-    public record Rename(BlockPos pos, String name) implements CustomPacketPayload {
+    public record Rename(BlockPos pos, String name, boolean reopen) implements CustomPacketPayload {
         static final Type<Rename> TYPE = new Type<>(GeneratedMod.id("rename"));
         static final StreamCodec<RegistryFriendlyByteBuf, Rename> CODEC = StreamCodec.of(
-                (b, p) -> { b.writeBlockPos(p.pos); b.writeUtf(p.name == null ? "" : p.name, 64); },
-                b -> new Rename(b.readBlockPos(), b.readUtf(64))
+                (b, p) -> { b.writeBlockPos(p.pos); b.writeUtf(p.name == null ? "" : p.name, 64); b.writeBoolean(p.reopen); },
+                b -> new Rename(b.readBlockPos(), b.readUtf(64), b.readBoolean())
         );
         @Override public Type<Rename> type() { return TYPE; }
     }

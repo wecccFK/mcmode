@@ -99,7 +99,7 @@ final class WorkshopScreen extends Screen {
         if (origin.mode() == 1) {
             rightEdge -= 48;
             button(rightEdge - 38, y + 9, 38, text("rename.btn"),
-                    () -> minecraft.setScreen(new WorkshopNameScreen(origin.origin(), origin.workshopName())));
+                    () -> minecraft.setScreen(new WorkshopNameScreen(origin.origin(), origin.workshopName(), this)));
         }
 
         WorkshopClient.action(Wire.STATUS, origin, crew, time);
