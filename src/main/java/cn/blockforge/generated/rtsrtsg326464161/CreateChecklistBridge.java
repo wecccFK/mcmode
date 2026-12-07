@@ -27,7 +27,7 @@ final class CreateChecklistBridge {
 
         currentPage.add(new ClipboardEntry(
                 false,
-                GeneratedMod.text("checklist.summary", totalBlocks, escrow).withStyle(ChatFormatting.DARK_AQUA)
+                GeneratedMod.text("checklist.summary", totalBlocks, escrow).copy().withStyle(ChatFormatting.DARK_AQUA)
         ));
 
         for (var entry : sortedItems) {
