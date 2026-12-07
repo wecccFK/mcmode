@@ -1,6 +1,5 @@
 package cn.blockforge.generated.rtsrtsg326464161;
 
-import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -8,7 +7,6 @@ import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -17,15 +15,22 @@ import static cn.blockforge.generated.rtsrtsg326464161.GeneratedMod.text;
 final class WorkshopScreen extends Screen {
     private final Wire.Open origin;
     private int crew = 1, time = 2, format, warehouseIndex = -1;
-    private static final String[] FORMATS = {"nbt", "schem", "litematic"};
     private int x, y, w, h;
-    private Button workers, speed, submit, cancel, save, formatBtn, visibleBtn, warehouseBtn;
+    private Button workers, speed, submit, cancel, save, transformBtn, visibleBtn, warehouseBtn;
     private Component notice = Component.empty();
     private boolean confirmClear, sawActive, cancelling, awaitingResponse;
 
     WorkshopScreen(Wire.Open origin) {
         super(text("screen.title"));
         this.origin = origin;
+    }
+
+    void setNotice(Component message) {
+        this.notice = message == null ? Component.empty() : message;
+    }
+
+    void setSelectedFormat(int formatIndex) {
+        this.format = Math.floorMod(formatIndex, 3);
     }
 
     @Override
@@ -59,19 +64,14 @@ final class WorkshopScreen extends Screen {
                 WorkshopClient.action(Wire.CANCEL, origin, crew, time);
             }
         });
-        button(a, y + 125, half, text("folder"), () -> {
-            try {
-                Files.createDirectories(directory());
-                Util.getPlatform().openPath(directory());
-            } catch (Exception e) {
-                notice = text("file_error");
+        button(a, y + 125, half, text("browser.open"), () ->
+                minecraft.setScreen(new SchematicBrowserScreen(this, directory())));
+        save = button(b, y + 125, half, text("export.open"), () ->
+                minecraft.setScreen(new BlueprintExportScreen(this, directory(), defaultExportName(), format)));
+        transformBtn = button(a, y + 150, half, text("transform.open"), () -> {
+            if (WorkshopClient.hasPlan()) {
+                minecraft.setScreen(new BlueprintTransformScreen(this, Component.empty()));
             }
-        });
-        save = button(b, y + 125, half, exportLabel(), this::export);
-        formatBtn = button(a, y + 150, half, text("format", "." + FORMATS[format]), () -> {
-            format = (format + 1) % FORMATS.length;
-            formatBtn.setMessage(text("format", "." + FORMATS[format]));
-            save.setMessage(exportLabel());
         });
         visibleBtn = button(b, y + 150, half, text(WorkshopClient.visible ? "hide" : "show"), () -> {
             WorkshopClient.visible = !WorkshopClient.visible;
@@ -104,6 +104,13 @@ final class WorkshopScreen extends Screen {
 
         WorkshopClient.action(Wire.STATUS, origin, crew, time);
         refresh();
+    }
+
+    private String defaultExportName() {
+        if (origin.mode() == 1 && origin.workshopName() != null && !origin.workshopName().isBlank()) {
+            return origin.workshopName();
+        }
+        return WorkshopClient.activeBlueprintTitle();
     }
 
     private Component warehouseLabel() {
@@ -139,10 +146,6 @@ final class WorkshopScreen extends Screen {
         return addRenderableWidget(Button.builder(label, b -> run.run()).bounds(x, y, width, 20).build());
     }
 
-    private Component exportLabel() {
-        return text("export", "." + FORMATS[format]);
-    }
-
     private Component speedLabel() {
         return text("speed." + time, time);
     }
@@ -174,7 +177,8 @@ final class WorkshopScreen extends Screen {
         sawActive = active;
         submit.active = origin.mode() != 0 && !active && !WorkshopClient.plan.isEmpty();
         cancel.active = active;
-        save.active = !WorkshopClient.plan.isEmpty();
+        save.active = !WorkshopClient.plan.isEmpty() || WorkshopClient.hasSelection();
+        transformBtn.active = WorkshopClient.hasPlan();
     }
 
     @Override
@@ -191,15 +195,6 @@ final class WorkshopScreen extends Screen {
         return minecraft.gameDirectory.toPath().resolve("schematics");
     }
 
-    private void export() {
-        try {
-            var path = Blueprints.write(directory(), WorkshopClient.plan, FORMATS[format]);
-            notice = text("saved", path.getFileName().toString());
-        } catch (Exception ex) {
-            notice = text("file_error");
-        }
-    }
-
     @Override
     public void onFilesDrop(List<Path> paths) {
         if (minecraft == null || minecraft.player == null || minecraft.level == null
@@ -209,14 +204,14 @@ final class WorkshopScreen extends Screen {
         }
         try {
             var data = Blueprints.read(paths.getFirst());
-            var at = WorkshopClient.importAnchor();
-            if (!minecraft.level.isInWorldBounds(at)
-                    || !minecraft.level.isInWorldBounds(at.offset(data.width() - 1, data.height() - 1, data.length() - 1))) {
+            if (!WorkshopClient.beginImport(data)) {
                 notice = text("import.size");
                 return;
             }
-            WorkshopClient.imported(data.cells(), at, data.width(), data.length());
-            notice = text("imported", data.cells().size(), at.getX(), at.getY(), at.getZ());
+            var at = WorkshopClient.activeImport() != null
+                    ? WorkshopClient.activeImport().currentAnchor()
+                    : WorkshopClient.importAnchor();
+            notice = WorkshopClient.importSummaryNotice(at, data.cells().size(), data.skippedBlocks());
             refresh();
         } catch (IOException ex) {
             String key = ex.getMessage();
