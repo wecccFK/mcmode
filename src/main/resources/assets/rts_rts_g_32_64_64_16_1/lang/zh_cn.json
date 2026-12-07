@@ -96,5 +96,22 @@
   "workshop.palette.quick_empty": "快捷栏第 %s 格是空的",
   "workshop.checklist.title": "施工材料清单（%s 格）",
   "workshop.checklist.summary": "共 %s 格 · 已预付 %s 绿宝石 · 可勾选备料",
-  "workshop.checklist.given": "已拿到施工材料清单（共 %s 种材料，合计 %s 格），随时可用 /workshop checklist 补领。"
+  "workshop.checklist.given": "已拿到施工材料清单（共 %s 种材料，合计 %s 格），随时可用 /workshop checklist 补领。",
+  "workshop.naming.title": "命名施工工坊",
+  "workshop.naming.desc": "输入工坊名称（将作为机械动力物流收件地址）",
+  "workshop.naming.hint": "例如：港口工坊",
+  "workshop.naming.confirm": "确认命名",
+  "workshop.naming.cancel": "跳过",
+  "workshop.named": "工坊已命名为：%s",
+  "workshop.rename.btn": "改名",
+  "workshop.tutorial.btn": "? 教程",
+  "workshop.tutorial.title": "创世工坊 · 投影与物流图解教程",
+  "workshop.warehouse.linked": "仓库：%s（点此切换/解绑）",
+  "workshop.warehouse.none": "仓库：未检测到附近仓库管理员（可手图Shift右键远距绑定）",
+  "workshop.warehouse.pick": "仓库：未绑定（附近发现 %s 个，点此连接）",
+  "workshop.warehouse.cleared": "仓库：已解除连接",
+  "workshop.warehouse.tip": "请先在附近放置机械动力仓储管理员，或拿工匠手图 Shift+右键管理员后再 Shift+右键工坊。",
+  "workshop.warehouse.copied": "已读取仓库网络：%s，请潜行右键施工工坊完成绑定。",
+  "workshop.warehouse.bound": "已将「%s」绑定至仓库：%s（包裹地址同名）。",
+  "workshop.warehouse.ordered": "已向仓库请求建材包裹，收件地址：%s"
 }

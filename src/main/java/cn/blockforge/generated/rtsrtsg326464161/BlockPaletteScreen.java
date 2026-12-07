@@ -61,13 +61,14 @@ final class BlockPaletteScreen extends Screen {
         filtered=catalog.stream().filter(e->(filter==0||e.block()==(filter==1))&&e.search().contains(term)).toList(); offset=0;
     }
     @Override public boolean isPauseScreen() { return false; }
-    @Override public void renderBackground(GuiGraphics g,int mx,int my,float partial) { g.fill(0,0,width,height,0x80101b28); }
-    @Override public void render(GuiGraphics g,int mx,int my,float partial) {
-        renderBackground(g,mx,my,partial);
+    @Override public void renderBackground(GuiGraphics g,int mx,int my,float partial) {
+        g.fill(0,0,width,height,0x80101b28);
         g.fillGradient(x,y,x+w,y+h,0xff20394c,0xff0c1626); g.renderOutline(x,y,w,h,0xff557787);
         g.fill(x+1,y+1,x+w-1,y+3,0xff53d6c6);
-        g.drawString(font,title,x+10,y+11,0x9bfbe7,false);
+    }
+    @Override public void render(GuiGraphics g,int mx,int my,float partial) {
         super.render(g,mx,my,partial);
+        g.drawString(font,title,x+10,y+11,0xff9bfbe7,false);
         int hovered=slotAt(mx,my);
         for (int i=0;i<cols*rows;i++) {
             int sx=x+10+i%cols*SLOT, sy=y+72+i/cols*SLOT;

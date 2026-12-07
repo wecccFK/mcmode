@@ -31,7 +31,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.common.util.BlockSnapshot;
 import net.neoforged.neoforge.event.EventHooks;
@@ -55,20 +57,16 @@ final class BuildOffice extends SavedData {
         SUPPLY_OFFSETS.sort(Comparator.comparingDouble(p -> p.distSqr(BlockPos.ZERO)));
     }
 
-    /** Eye to block centre: an arm's reach, roughly 4 blocks. */
     private static final double REACH = 4.4;
-    /** Player-paced walking speed (~4.3 blocks/s). */
     private static final double WALK = 0.215;
-    /** Ladder/scaffold climb speed (~3.0 blocks/s). */
     private static final double CLIMB = 0.15;
-    /** Downward gravity step when unsupported in air. */
     private static final double FALL = 0.45;
-    /** Tallest temporary scaffold column a single builder may raise. */
     private static final int MAX_TOWER = 40;
-    /** Hard cap on temporary scaffold blocks kept per commission. */
-    private static final int MAX_SCAFFOLD = 160;
+    private static final int MAX_BRIDGE = 14;
+    private static final int MAX_SCAFFOLD = 192;
     private static final int SKIP_TICKS = 60;
     private static final int MAX_PATH_VISITED = 1600;
+    private static final int BACKPACK_SLOTS = 3;
     private static final int[][] STEPS = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 
     private final Map<UUID, Job> jobs = new HashMap<>();
@@ -97,7 +95,9 @@ final class BuildOffice extends SavedData {
         final Map<Item, Source> supplyCache = new HashMap<>();
         final List<Worker> workers = new ArrayList<>();
         final Set<BlockPos> scaffolds = new LinkedHashSet<>();
+        final Map<BlockPos, BlockState> scaffoldOriginals = new HashMap<>();
         long supplyTick = -1;
+        long lastWarehouseOrderTick = -1000;
         String reason = "working";
         boolean hasSavedState;
         String savedNameJson;
@@ -121,14 +121,17 @@ final class BuildOffice extends SavedData {
         }
     }
 
-    /** One builder: a hired villager, or the villager that took the contract. */
+    /** One builder: owns a 3-slot material backpack and commutes between the workshop chests and the build site. */
     private static final class Worker {
         final Villager villager;
         final boolean temporary;
+        final ItemStack[] backpack = {ItemStack.EMPTY, ItemStack.EMPTY, ItemStack.EMPTY};
+        boolean restocking;
         Cell target;
         BlockPos standing;
         BlockPos towerBase;
-        int workTicks, scaffoldTicks, stall;
+        final List<BlockPos> bridgeSteps = new ArrayList<>();
+        int workTicks, scaffoldTicks, restockTicks, stall;
         final List<BlockPos> path = new ArrayList<>();
         int pathIndex;
         long nextPath;
@@ -139,6 +142,60 @@ final class BuildOffice extends SavedData {
         Worker(Villager villager, boolean temporary) {
             this.villager = villager;
             this.temporary = temporary;
+        }
+
+        boolean hasItem(Item item) {
+            for (var stack : backpack) {
+                if (!stack.isEmpty() && stack.is(item)) return true;
+            }
+            return false;
+        }
+
+        boolean consumeOne(Item item) {
+            for (int i = 0; i < BACKPACK_SLOTS; i++) {
+                if (!backpack[i].isEmpty() && backpack[i].is(item)) {
+                    backpack[i].shrink(1);
+                    if (backpack[i].isEmpty()) backpack[i] = ItemStack.EMPTY;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        int insert(ItemStack stack) {
+            if (stack.isEmpty()) return 0;
+            int remaining = stack.getCount();
+            int max = stack.getMaxStackSize();
+            for (int i = 0; i < BACKPACK_SLOTS && remaining > 0; i++) {
+                if (!backpack[i].isEmpty() && ItemStack.isSameItemSameComponents(backpack[i], stack) && backpack[i].getCount() < max) {
+                    int add = Math.min(remaining, max - backpack[i].getCount());
+                    backpack[i].grow(add);
+                    remaining -= add;
+                }
+            }
+            for (int i = 0; i < BACKPACK_SLOTS && remaining > 0; i++) {
+                if (backpack[i].isEmpty()) {
+                    int add = Math.min(remaining, max);
+                    backpack[i] = stack.copyWithCount(add);
+                    remaining -= add;
+                }
+            }
+            return remaining;
+        }
+
+        int countOf(Item item) {
+            int total = 0;
+            for (var s : backpack) {
+                if (!s.isEmpty() && s.is(item)) total += s.getCount();
+            }
+            return total;
+        }
+
+        boolean hasEmptyOrPartialSlot() {
+            for (var s : backpack) {
+                if (s.isEmpty() || s.getCount() < s.getMaxStackSize()) return true;
+            }
+            return false;
         }
     }
 
@@ -160,7 +217,42 @@ final class BuildOffice extends SavedData {
                             player.displayClientMessage(GeneratedMod.text("status.idle"), false);
                             return 0;
                         }))
+                        .then(Commands.literal("guide").executes(ctx -> {
+                            if (ctx.getSource().getEntity() instanceof ServerPlayer player) {
+                                PacketDistributor.sendToPlayer(player, new Wire.OpenTutorial());
+                                return Command.SINGLE_SUCCESS;
+                            }
+                            return 0;
+                        }))
         );
+    }
+
+    static void renameStation(ServerPlayer p, Wire.Rename msg) {
+        var level = p.serverLevel();
+        if (!level.isLoaded(msg.pos()) || !level.mayInteract(p, msg.pos())) return;
+        if (level.getBlockEntity(msg.pos()) instanceof WorkstationBlockEntity be) {
+            be.setWorkshopName(msg.name());
+            p.displayClientMessage(GeneratedMod.text("named", be.effectiveAddress()), true);
+        }
+    }
+
+    static void selectWarehouse(ServerPlayer p, Wire.SelectWarehouse msg) {
+        var level = p.serverLevel();
+        if (!level.isLoaded(msg.stationPos()) || !level.mayInteract(p, msg.stationPos())) return;
+        if (!(level.getBlockEntity(msg.stationPos()) instanceof WorkstationBlockEntity be)) return;
+        if (msg.clear()) {
+            be.clearWarehouseLink();
+            PacketDistributor.sendToPlayer(p, GeneratedMod.buildOpenPayload(level, msg.stationPos()));
+            return;
+        }
+        if (!ModList.get().isLoaded("create")) return;
+        try {
+            var candidate = CreateLogisticsBridge.inspectBlock(level, msg.tickerPos());
+            if (candidate != null) {
+                be.linkWarehouse(candidate.pos(), candidate.freqId(), candidate.label());
+                PacketDistributor.sendToPlayer(p, GeneratedMod.buildOpenPayload(level, msg.stationPos()));
+            }
+        } catch (Throwable ignored) { }
     }
 
     static void action(ServerPlayer p, Wire.Action msg) {
@@ -310,7 +402,6 @@ final class BuildOffice extends SavedData {
         job.total = job.cells.size();
         job.escrow = fee(job.total);
 
-        // Must pay upfront before starting construction; unused balance refunds on cancel/completion.
         if (!p.getAbilities().instabuild) {
             if (countEmeralds(p) < job.escrow) {
                 respond(p, null, "emeralds");
@@ -330,7 +421,69 @@ final class BuildOffice extends SavedData {
         for (var cell : job.cells) requiredStates.add(cell.state());
         MaterialChecklist.giveChecklist(p, requiredStates, job.total, job.escrow);
 
+        // If Workstation is linked to a Create StockTicker, immediately send an initial package request for missing supplies.
+        requestFromLinkedWarehouse(level, p, job, level.getGameTime());
+
         respond(p, job, "working");
+    }
+
+    private static void requestFromLinkedWarehouse(ServerLevel level, ServerPlayer owner, Job job, long now) {
+        if (job.mode != 1 || owner.getAbilities().instabuild || !ModList.get().isLoaded("create")) return;
+        if (now - job.lastWarehouseOrderTick < 100) return;
+        if (!(level.getBlockEntity(job.origin) instanceof WorkstationBlockEntity be)) return;
+        if (be.getLinkedFreqId() == null) return;
+
+        // Compute net missing materials = total required in remaining cells - currently available in 8-block supply chests & worker backpacks.
+        Map<Item, Integer> needed = new IdentityHashMap<>();
+        for (var cell : job.cells) {
+            Item item = cell.state().getBlock().asItem();
+            if (item != Items.AIR) needed.merge(item, 1, Integer::sum);
+        }
+        for (var worker : job.workers) {
+            for (var stack : worker.backpack) {
+                if (!stack.isEmpty()) {
+                    needed.computeIfPresent(stack.getItem(), (k, v) -> v > stack.getCount() ? v - stack.getCount() : null);
+                }
+            }
+        }
+        subtractChestStock(level, owner, job.origin, needed);
+        if (needed.isEmpty()) return;
+
+        job.lastWarehouseOrderTick = now;
+        try {
+            boolean dispatched = CreateLogisticsBridge.requestMaterials(
+                    level,
+                    be.getLinkedTickerPos(),
+                    be.getLinkedFreqId(),
+                    be.effectiveAddress(),
+                    needed
+            );
+            if (dispatched) {
+                owner.displayClientMessage(GeneratedMod.text("warehouse.ordered", be.effectiveAddress()), true);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private static void subtractChestStock(ServerLevel level, ServerPlayer owner, BlockPos origin, Map<Item, Integer> needed) {
+        if (needed.isEmpty()) return;
+        Direction[] sides = {null, Direction.UP, Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
+        Set<IItemHandler> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (var off : SUPPLY_OFFSETS) {
+            var pos = origin.offset(off);
+            if (!level.isLoaded(pos) || !level.mayInteract(owner, pos) || level.getBlockState(pos).isAir()) continue;
+            for (var side : sides) {
+                IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+                if (handler == null || !visited.add(handler)) continue;
+                int size = handler.getSlots();
+                for (int slot = 0; slot < size; slot++) {
+                    ItemStack s = handler.getStackInSlot(slot);
+                    if (s.isEmpty() || !needed.containsKey(s.getItem())) continue;
+                    int count = s.getCount();
+                    needed.computeIfPresent(s.getItem(), (k, v) -> v > count ? v - count : null);
+                    if (needed.isEmpty()) return;
+                }
+            }
+        }
     }
 
     private static int countEmeralds(ServerPlayer p) {
@@ -369,7 +522,6 @@ final class BuildOffice extends SavedData {
     }
 
     static boolean canContract(ServerLevel level, BlockPos pos, BlockState state) {
-        // Only states that map 1-to-1 to a single placeable BlockItem without free state-value duping.
         if (state.isAir() || state.hasBlockEntity() || !state.getFluidState().isEmpty()) return false;
         if (state.getDestroySpeed(level, pos) < 0) return false;
         if (!(state.getBlock().asItem() instanceof BlockItem item) || item.getBlock() != state.getBlock()) return false;
@@ -399,20 +551,20 @@ final class BuildOffice extends SavedData {
                 var job = entry.getValue();
                 if (p == null || p.serverLevel() != level || p.isSpectator() || !p.isAlive()
                         || job.origin.distToCenterSqr(p.getX(), p.getY(), p.getZ()) > 128 * 128) {
-                    clearWorkers(level, job);
+                    clearWorkers(level, p, job);
                     continue;
                 }
                 if (!level.isLoaded(job.origin)) {
                     job.reason = "unloaded";
-                    clearWorkers(level, job);
+                    clearWorkers(level, p, job);
                 } else if (job.mode == 1 && !level.getBlockState(job.origin).is(GeneratedMod.STATION.get())) {
                     job.reason = "station_missing";
-                    clearWorkers(level, job);
+                    clearWorkers(level, p, job);
                 } else if (job.mode == 2 && (job.contractor == null || !(level.getEntity(job.contractor) instanceof Villager v && v.isAlive()))) {
                     job.reason = "villager_missing";
-                    clearWorkers(level, job);
+                    clearWorkers(level, p, job);
                 } else {
-                    office.syncWorkers(level, job);
+                    office.syncWorkers(level, p, job);
                     office.crewTick(level, p, job);
                 }
                 if (office.jobs.containsKey(p.getUUID()) && level.getGameTime() % 20 == 0) {
@@ -422,12 +574,11 @@ final class BuildOffice extends SavedData {
         }
     }
 
-    /** Makes sure exactly the wanted crew is on site: extra builders leave, missing ones are hired. */
-    private void syncWorkers(ServerLevel level, Job job) {
+    private void syncWorkers(ServerLevel level, ServerPlayer owner, Job job) {
         for (var it = job.workers.iterator(); it.hasNext();) {
             var worker = it.next();
             if (!worker.villager.isAlive() || worker.villager.isRemoved()) {
-                release(level, worker);
+                release(level, owner, job.origin, worker);
                 it.remove();
             }
         }
@@ -436,7 +587,7 @@ final class BuildOffice extends SavedData {
             if (!(entity instanceof Villager villager) || !villager.isAlive()) return;
             Worker worker = job.workers.isEmpty() ? null : job.workers.getFirst();
             if (worker == null || worker.villager != villager) {
-                if (worker != null) release(level, worker);
+                if (worker != null) release(level, owner, job.origin, worker);
                 job.workers.clear();
                 worker = new Worker(villager, false);
                 if (job.hasSavedState) {
@@ -452,7 +603,7 @@ final class BuildOffice extends SavedData {
             return;
         }
         while (job.workers.size() > job.crew) {
-            release(level, job.workers.removeLast());
+            release(level, owner, job.origin, job.workers.removeLast());
         }
         if (job.workers.size() < job.crew && level.getGameTime() % 10 == 0) {
             for (int i = job.workers.size(); i < job.crew; i++) {
@@ -522,7 +673,8 @@ final class BuildOffice extends SavedData {
         villager.setCustomNameVisible(true);
     }
 
-    private static void release(ServerLevel level, Worker worker) {
+    private static void release(ServerLevel level, ServerPlayer owner, BlockPos origin, Worker worker) {
+        returnBackpackToSupplies(level, owner, origin, worker);
         if (worker.temporary) {
             worker.villager.discard();
             return;
@@ -533,9 +685,43 @@ final class BuildOffice extends SavedData {
         worker.villager.setNoGravity(worker.savedGravity);
     }
 
-    private static void clearWorkers(ServerLevel level, Job job) {
-        for (var worker : job.workers) release(level, worker);
+    private static void clearWorkers(ServerLevel level, ServerPlayer owner, Job job) {
+        for (var worker : job.workers) release(level, owner, job.origin, worker);
         job.workers.clear();
+    }
+
+    private static void returnBackpackToSupplies(ServerLevel level, ServerPlayer owner, BlockPos origin, Worker worker) {
+        for (int i = 0; i < BACKPACK_SLOTS; i++) {
+            ItemStack stack = worker.backpack[i];
+            if (stack.isEmpty()) continue;
+            worker.backpack[i] = ItemStack.EMPTY;
+            ItemStack rem = insertIntoNearbyContainers(level, owner, origin, stack);
+            if (!rem.isEmpty()) {
+                if (owner != null) {
+                    owner.getInventory().placeItemBackInInventory(rem);
+                } else {
+                    net.minecraft.world.Containers.dropItemStack(level, origin.getX() + 0.5, origin.getY() + 1.0, origin.getZ() + 0.5, rem);
+                }
+            }
+        }
+    }
+
+    private static ItemStack insertIntoNearbyContainers(ServerLevel level, ServerPlayer owner, BlockPos origin, ItemStack stack) {
+        ItemStack remaining = stack.copy();
+        Direction[] sides = {null, Direction.UP, Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
+        for (var off : SUPPLY_OFFSETS) {
+            var pos = origin.offset(off);
+            if (!level.isLoaded(pos) || (owner != null && !level.mayInteract(owner, pos)) || level.getBlockState(pos).isAir()) continue;
+            for (var side : sides) {
+                IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+                if (handler == null) continue;
+                for (int slot = 0; slot < handler.getSlots() && !remaining.isEmpty(); slot++) {
+                    remaining = handler.insertItem(slot, remaining, false);
+                }
+                if (remaining.isEmpty()) return ItemStack.EMPTY;
+            }
+        }
+        return remaining;
     }
 
     private static int workDuration(Job job) {
@@ -544,13 +730,10 @@ final class BuildOffice extends SavedData {
             case 4 -> 32;
             default -> 18;
         };
-        if (job.mode == 2) {
-            return Math.max(8, base - (job.crew - 1));
-        }
+        if (job.mode == 2) return Math.max(8, base - (job.crew - 1));
         return base;
     }
 
-    /** Every tick: each builder walks on the ground, raises & climbs scaffolds when needed, and swings to place blocks. */
     private void crewTick(ServerLevel level, ServerPlayer owner, Job job) {
         if (job.workers.isEmpty()) return;
         if (job.cells.isEmpty()) {
@@ -567,13 +750,12 @@ final class BuildOffice extends SavedData {
             }
         }
 
-        boolean allBlockedByMaterials = true;
         boolean anyWorking = false;
+        boolean anyRestocking = false;
 
         for (var worker : job.workers) {
             if (!worker.villager.isAlive()) continue;
 
-            // Enforce ground gravity so workers never float across air gaps.
             if (!isClimbingScaffold(level, worker)) {
                 applyGravity(level, worker.villager);
             }
@@ -584,22 +766,32 @@ final class BuildOffice extends SavedData {
                     worker.target = picked;
                     worker.standing = null;
                     worker.towerBase = null;
+                    worker.bridgeSteps.clear();
                     worker.workTicks = workDuration(job);
                     worker.scaffoldTicks = 0;
+                    worker.restockTicks = 0;
                     worker.stall = 0;
                     claimed.add(picked.pos().asLong());
                     claimedCoords.add(picked.pos());
                 } else {
-                    if (!hasAnyUnmissingCell(job, now)) {
-                        job.reason = "materials";
-                    } else {
-                        allBlockedByMaterials = false;
-                    }
                     continue;
                 }
             }
-            allBlockedByMaterials = false;
             anyWorking = true;
+
+            // Check if survival worker needs to walk back to the workshop's 8-block supply chests to load 3-slot backpack.
+            Item neededItem = worker.target.state().getBlock().asItem();
+            if (!owner.getAbilities().instabuild && !worker.hasItem(neededItem)) {
+                worker.restocking = true;
+            } else {
+                worker.restocking = false;
+            }
+
+            if (worker.restocking) {
+                anyRestocking = true;
+                tickRestocking(level, owner, job, worker, neededItem, now);
+                continue;
+            }
 
             if (worker.standing == null) {
                 if (!planStanding(level, owner, job, worker)) {
@@ -622,6 +814,7 @@ final class BuildOffice extends SavedData {
                     worker.target = null;
                     worker.standing = null;
                     worker.towerBase = null;
+                    worker.bridgeSteps.clear();
                     worker.stall = 0;
                 } else if (worker.stall % 60 == 0) {
                     worker.path.clear();
@@ -639,17 +832,18 @@ final class BuildOffice extends SavedData {
 
             var outcome = build(level, owner, job, worker, cell);
             if ("occupied_worker".equals(outcome.reason())) {
-                // Retry quickly after nudging the teammate out of the target cell.
                 job.skipUntil.put(cell.pos().asLong(), now + 10);
                 worker.target = null;
                 worker.standing = null;
                 worker.towerBase = null;
+                worker.bridgeSteps.clear();
                 continue;
             }
 
             worker.target = null;
             worker.standing = null;
             worker.towerBase = null;
+            worker.bridgeSteps.clear();
             if (outcome.reason() == null) {
                 job.removeCell(cell);
                 if (outcome.placed()) job.done++;
@@ -661,21 +855,125 @@ final class BuildOffice extends SavedData {
             }
         }
 
-        if (!anyWorking && allBlockedByMaterials && !job.cells.isEmpty()) {
+        if (!anyWorking && !job.cells.isEmpty()) {
             job.reason = "materials";
+            requestFromLinkedWarehouse(level, owner, job, now);
+        } else if (anyRestocking && now % 100 == 0) {
+            requestFromLinkedWarehouse(level, owner, job, now);
         }
+
         cleanupScaffolds(level, job);
         if (job.cells.isEmpty()) {
             finish(level, owner, owner.getUUID(), job, "complete");
         }
     }
 
-    private static boolean hasAnyUnmissingCell(Job job, long now) {
-        for (var cell : job.cells) {
-            Item item = cell.state().getBlock().asItem();
-            if (job.missingUntil.getOrDefault(item, 0L) <= now) return true;
+    private void tickRestocking(ServerLevel level, ServerPlayer owner, Job job, Worker worker, Item primaryItem, long now) {
+        var villager = worker.villager;
+        BlockPos supplyGoal = job.origin;
+        var cachedSource = job.supplyCache.get(primaryItem);
+        if (cachedSource != null && level.isLoaded(cachedSource.pos())) {
+            supplyGoal = cachedSource.pos();
         }
-        return false;
+
+        double distSq = villager.distanceToSqr(supplyGoal.getX() + 0.5, supplyGoal.getY(), supplyGoal.getZ() + 0.5);
+        if (distSq > 25.0) {
+            // Walk back toward the workshop supply area along grounded path.
+            BlockPos standTarget = stands(level, supplyGoal) ? supplyGoal : findAdjacentStand(level, supplyGoal);
+            if (standTarget == null) standTarget = findAdjacentStand(level, job.origin);
+            if (standTarget != null) {
+                if (worker.path.isEmpty() && now >= worker.nextPath) planPathTo(level, worker, standTarget, now);
+                followPath(level, worker, standTarget);
+            } else {
+                // If worker is on a scaffold/high island and path isn't found directly, step toward origin slowly if close.
+                stepGrounded(level, villager, job.origin.getX() + 0.5, job.origin.getY() + 1, job.origin.getZ() + 0.5);
+            }
+            if (++worker.stall > 260) {
+                // If blocked returning, jump-check supplies directly when within 8 blocks of origin.
+                worker.stall = 0;
+                worker.path.clear();
+            }
+            return;
+        }
+
+        // Arrived at the supply chests around the workshop!
+        worker.stall = 0;
+        face(worker, supplyGoal);
+        if (worker.restockTicks < 6) {
+            worker.restockTicks++;
+            if (worker.restockTicks == 1) villager.swing(InteractionHand.MAIN_HAND);
+            return;
+        }
+        worker.restockTicks = 0;
+
+        // 1. First load the primary item needed for current target (up to 1 stack or remaining needed).
+        int loadedPrimary = loadItemIntoBackpack(level, owner, job, worker, primaryItem, now);
+        if (!worker.hasItem(primaryItem) && loadedPrimary == 0) {
+            job.missingUntil.put(primaryItem, now + 60);
+            job.reason = "materials";
+            requestFromLinkedWarehouse(level, owner, job, now);
+            worker.target = null;
+            worker.standing = null;
+            worker.towerBase = null;
+            worker.bridgeSteps.clear();
+            worker.restocking = false;
+            return;
+        }
+
+        // 2. Smart fill remaining of the 3 backpack slots with upcoming blueprint materials so fewer trips are needed.
+        if (worker.hasEmptyOrPartialSlot()) {
+            for (var cell : job.cells) {
+                if (!worker.hasEmptyOrPartialSlot()) break;
+                Item nextItem = cell.state().getBlock().asItem();
+                if (nextItem == Items.AIR || nextItem == primaryItem) continue;
+                if (job.missingUntil.getOrDefault(nextItem, 0L) > now) continue;
+                loadItemIntoBackpack(level, owner, job, worker, nextItem, now);
+            }
+        }
+
+        villager.swing(InteractionHand.MAIN_HAND);
+        level.playSound(null, villager.blockPosition(), SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.5f, 1.1f);
+        worker.restocking = false;
+        worker.path.clear();
+    }
+
+    private static int loadItemIntoBackpack(ServerLevel level, ServerPlayer owner, Job job, Worker worker, Item item, long now) {
+        int neededInJob = 0;
+        for (var c : job.cells) {
+            if (c.state().getBlock().asItem() == item) neededInJob++;
+        }
+        int alreadyCarried = worker.countOf(item);
+        int want = Math.min(item.getDefaultMaxStackSize(), Math.max(0, neededInJob - alreadyCarried));
+        if (want <= 0) return 0;
+
+        int loaded = 0;
+        Direction[] sides = {null, Direction.UP, Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
+        for (var off : SUPPLY_OFFSETS) {
+            if (loaded >= want || !worker.hasEmptyOrPartialSlot()) break;
+            var pos = job.origin.offset(off);
+            if (!level.isLoaded(pos) || !level.mayInteract(owner, pos) || level.getBlockState(pos).isAir()) continue;
+            for (var side : sides) {
+                if (loaded >= want || !worker.hasEmptyOrPartialSlot()) break;
+                IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+                if (handler == null) continue;
+                for (int slot = 0; slot < handler.getSlots() && loaded < want; slot++) {
+                    ItemStack inSlot = handler.getStackInSlot(slot);
+                    if (inSlot.isEmpty() || !inSlot.is(item)) continue;
+                    int toTake = Math.min(want - loaded, inSlot.getCount());
+                    ItemStack extracted = handler.extractItem(slot, toTake, false);
+                    if (extracted.isEmpty()) continue;
+                    int leftover = worker.insert(extracted);
+                    loaded += extracted.getCount() - leftover;
+                    if (leftover > 0) {
+                        handler.insertItem(slot, extracted.copyWithCount(leftover), false);
+                        break;
+                    }
+                    job.supplyCache.put(item, new Source(pos, side, slot, handler));
+                }
+            }
+        }
+        if (loaded > 0) job.missingUntil.remove(item);
+        return loaded;
     }
 
     private static Cell pick(Job job, Worker worker, Set<Long> claimed, List<BlockPos> claimedCoords, long now) {
@@ -684,13 +982,10 @@ final class BuildOffice extends SavedData {
             long key = cell.pos().asLong();
             if (claimed.contains(key) || job.skipUntil.getOrDefault(key, 0L) > now) continue;
             Item item = cell.state().getBlock().asItem();
-            if (job.missingUntil.getOrDefault(item, 0L) > now) continue;
+            if (!worker.hasItem(item) && job.missingUntil.getOrDefault(item, 0L) > now) continue;
             if (cell.pos().getY() < lowestY) lowestY = cell.pos().getY();
         }
-        if (lowestY == Integer.MAX_VALUE) {
-            // Fallback: pick any unclaimed non-missing cell ignoring skipUntil only if nothing else left.
-            return null;
-        }
+        if (lowestY == Integer.MAX_VALUE) return null;
 
         Cell best = null;
         double bestCost = Double.MAX_VALUE;
@@ -700,16 +995,18 @@ final class BuildOffice extends SavedData {
             long key = cell.pos().asLong();
             if (claimed.contains(key) || job.skipUntil.getOrDefault(key, 0L) > now) continue;
             Item item = cell.state().getBlock().asItem();
-            if (job.missingUntil.getOrDefault(item, 0L) > now) continue;
+            boolean inBackpack = worker.hasItem(item);
+            if (!inBackpack && job.missingUntil.getOrDefault(item, 0L) > now) continue;
 
             double dist = cell.pos().distToCenterSqr(worker.villager.getX(), worker.villager.getY(), worker.villager.getZ());
             double heightPenalty = (cell.pos().getY() - lowestY) * 24.0;
+            double backpackBonus = inBackpack ? -180.0 : 0.0;
             double crowdingPenalty = 0.0;
             for (var other : claimedCoords) {
                 double d2 = other.distSqr(cell.pos());
                 if (d2 < 9.0) crowdingPenalty += 80.0 / (0.5 + d2);
             }
-            double cost = dist + heightPenalty + crowdingPenalty;
+            double cost = dist + heightPenalty + crowdingPenalty + backpackBonus;
             if (cost < bestCost) {
                 bestCost = cost;
                 best = cell;
@@ -724,7 +1021,7 @@ final class BuildOffice extends SavedData {
         job.skipUntil.put(pos.asLong(), now + SKIP_TICKS);
     }
 
-    /** Finds either a real ground spot or a grounded scaffold tower plan without spawning scaffolds remotely. */
+    /** Plans a standing spot: 1) existing solid floor, 2) vertical scaffold (with ocean floor/water raft), or 3) horizontal sky bridge. */
     private boolean planStanding(ServerLevel level, ServerPlayer owner, Job job, Worker worker) {
         var target = worker.target.pos();
         BlockPos best = null;
@@ -737,12 +1034,8 @@ final class BuildOffice extends SavedData {
                     var spot = target.offset(dx, dy, dz);
                     if (!stands(level, spot) || !reaches(spot, target)) continue;
                     double cost = spot.distToCenterSqr(worker.villager.getX(), worker.villager.getY(), worker.villager.getZ());
-                    if (job.pendingPositions.contains(spot.asLong()) || job.pendingPositions.contains(spot.above().asLong())) {
-                        cost += 200.0;
-                    }
-                    if (isOccupiedByOtherWorker(job, worker, spot)) {
-                        cost += 120.0;
-                    }
+                    if (job.pendingPositions.contains(spot.asLong()) || job.pendingPositions.contains(spot.above().asLong())) cost += 200.0;
+                    if (isOccupiedByOtherWorker(job, worker, spot)) cost += 120.0;
                     if (cost < bestCost) {
                         bestCost = cost;
                         best = spot;
@@ -753,10 +1046,11 @@ final class BuildOffice extends SavedData {
         if (best != null) {
             worker.standing = best;
             worker.towerBase = null;
+            worker.bridgeSteps.clear();
             return true;
         }
 
-        // Needs a scaffold column: plan the base & top standing spot; worker will walk to base and build it up.
+        // Option 2: Vertical scaffold tower (supports penetrating water to seabed OR floating raft on deep ocean surface!).
         BlockPos bestTop = null;
         BlockPos bestBase = null;
         bestCost = Double.MAX_VALUE;
@@ -771,36 +1065,109 @@ final class BuildOffice extends SavedData {
 
                     int drop = 0;
                     boolean validColumn = true;
+                    BlockPos waterSurface = null;
                     var cursor = spot.below();
-                    while (drop < MAX_TOWER && level.isLoaded(cursor)
-                            && (free(level, cursor) || level.getBlockState(cursor).is(GeneratedMod.SCAFFOLD.get()))
-                            && level.getBlockState(cursor).getFluidState().isEmpty()) {
+                    while (drop < MAX_TOWER && level.isLoaded(cursor) && freeOrWater(level, cursor)) {
                         if (!level.mayInteract(owner, cursor) || !level.getWorldBorder().isWithinBounds(cursor)
                                 || job.pendingPositions.contains(cursor.asLong())) {
                             validColumn = false;
                             break;
                         }
+                        if (!level.getBlockState(cursor).getFluidState().isEmpty() && waterSurface == null) {
+                            waterSurface = cursor.immutable();
+                        }
                         cursor = cursor.below();
                         drop++;
                     }
-                    if (!validColumn || drop == 0 || drop >= MAX_TOWER || !level.isLoaded(cursor)) continue;
-                    if (!level.getBlockState(cursor).isFaceSturdy(level, cursor, Direction.UP)) continue;
-                    if (job.scaffolds.size() + drop > MAX_SCAFFOLD) continue;
 
-                    double cost = cursor.distToCenterSqr(worker.villager.getX(), worker.villager.getY(), worker.villager.getZ())
+                    BlockPos base = null;
+                    if (validColumn && drop > 0 && drop < MAX_TOWER && level.isLoaded(cursor)
+                            && level.getBlockState(cursor).isFaceSturdy(level, cursor, Direction.UP)) {
+                        base = cursor.above();
+                    } else if (validColumn && waterSurface != null) {
+                        // Deep ocean fallback: float a scaffold raft right on the water surface block!
+                        base = waterSurface;
+                        drop = spot.getY() - base.getY();
+                    }
+                    if (base == null || drop <= 0 || drop >= MAX_TOWER || job.scaffolds.size() + drop > MAX_SCAFFOLD) continue;
+
+                    double cost = base.distToCenterSqr(worker.villager.getX(), worker.villager.getY(), worker.villager.getZ())
                             + drop * 12.0 + (dy == 0 ? 0 : 8.0);
                     if (cost < bestCost) {
                         bestCost = cost;
                         bestTop = spot;
-                        bestBase = cursor.above();
+                        bestBase = base;
                     }
                 }
             }
         }
-        if (bestTop == null) return false;
-        worker.standing = bestTop;
-        worker.towerBase = bestBase;
-        return true;
+        if (bestTop != null) {
+            worker.standing = bestTop;
+            worker.towerBase = bestBase;
+            worker.bridgeSteps.clear();
+            return true;
+        }
+
+        // Option 3: Sky horizontal bridging from nearest sturdy platform / workshop edge!
+        List<BlockPos> bridge = planHorizontalBridge(level, owner, job, target);
+        if (bridge != null && !bridge.isEmpty() && job.scaffolds.size() + bridge.size() <= MAX_SCAFFOLD) {
+            worker.standing = bridge.getLast().above();
+            worker.towerBase = null;
+            worker.bridgeSteps.clear();
+            worker.bridgeSteps.addAll(bridge);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static List<BlockPos> planHorizontalBridge(ServerLevel level, ServerPlayer owner, Job job, BlockPos target) {
+        BlockPos bestSpot = null;
+        List<BlockPos> bestBridge = null;
+        int bestLen = Integer.MAX_VALUE;
+
+        for (int dy = 0; dy >= -1; dy--) {
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    BlockPos spot = target.offset(dx, dy, dz);
+                    if (!free(level, spot) || !free(level, spot.above()) || !reaches(spot, target)) continue;
+                    BlockPos endSupport = spot.below();
+                    if (!freeOrWater(level, endSupport)) continue;
+
+                    for (var dir : Direction.Plane.HORIZONTAL) {
+                        for (int dist = 1; dist <= MAX_BRIDGE; dist++) {
+                            BlockPos anchorSupport = endSupport.relative(dir, dist);
+                            BlockPos anchorStand = anchorSupport.above();
+                            if (!stands(level, anchorStand)) continue;
+
+                            // Trace straight line of bridge scaffold blocks from anchorSupport toward endSupport.
+                            List<BlockPos> line = new ArrayList<>();
+                            boolean ok = true;
+                            for (int step = dist - 1; step >= 0; step--) {
+                                BlockPos b = endSupport.relative(dir, step);
+                                BlockPos head = b.above();
+                                BlockPos head2 = b.above(2);
+                                if (!level.isLoaded(b) || !level.mayInteract(owner, b) || !level.getWorldBorder().isWithinBounds(b)
+                                        || !freeOrWater(level, b) || !open(level, head) || !open(level, head2)
+                                        || job.pendingPositions.contains(b.asLong())) {
+                                    ok = false;
+                                    break;
+                                }
+                                line.add(b);
+                            }
+                            if (ok && line.size() < bestLen) {
+                                bestLen = line.size();
+                                bestSpot = spot;
+                                bestBridge = line;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return bestSpot != null ? bestBridge : null;
     }
 
     private static boolean isOccupiedByOtherWorker(Job job, Worker self, BlockPos pos) {
@@ -840,7 +1207,7 @@ final class BuildOffice extends SavedData {
             double dz = worker.standing.getZ() + 0.5 - v.getZ();
             if (dx * dx + dz * dz <= 2.25) return true;
         }
-        return false;
+        return !worker.bridgeSteps.isEmpty();
     }
 
     private static void applyGravity(ServerLevel level, Villager villager) {
@@ -859,18 +1226,23 @@ final class BuildOffice extends SavedData {
         }
     }
 
-    /** Passable for a builder: nothing solid to bump into (includes scaffolds for climbing). */
     private static boolean open(ServerLevel level, BlockPos pos) {
         if (!level.isLoaded(pos)) return false;
         var state = level.getBlockState(pos);
         return state.is(GeneratedMod.SCAFFOLD.get()) || state.getCollisionShape(level, pos).isEmpty();
     }
 
-    /** Empty enough to hold a temporary scaffold without eating decorations. */
     private static boolean free(ServerLevel level, BlockPos pos) {
         if (!level.isLoaded(pos)) return false;
         var state = level.getBlockState(pos);
         return state.getCollisionShape(level, pos).isEmpty() && (state.isAir() || state.canBeReplaced());
+    }
+
+    private static boolean freeOrWater(ServerLevel level, BlockPos pos) {
+        if (!level.isLoaded(pos)) return false;
+        var state = level.getBlockState(pos);
+        return state.is(GeneratedMod.SCAFFOLD.get())
+                || (state.getCollisionShape(level, pos).isEmpty() && (state.isAir() || state.canBeReplaced()));
     }
 
     private static boolean reaches(BlockPos spot, BlockPos target) {
@@ -883,6 +1255,12 @@ final class BuildOffice extends SavedData {
     private void moveWorker(ServerLevel level, ServerPlayer owner, Job job, Worker worker, long now) {
         var villager = worker.villager;
 
+        // Horizontal sky bridge mode: walk along placed bridge blocks and extend step-by-step.
+        if (!worker.bridgeSteps.isEmpty() && worker.standing != null) {
+            moveAndBuildBridge(level, owner, job, worker, now);
+            return;
+        }
+
         if (worker.towerBase != null && worker.standing != null) {
             double hdx = worker.standing.getX() + 0.5 - villager.getX();
             double hdz = worker.standing.getZ() + 0.5 - villager.getZ();
@@ -892,7 +1270,6 @@ final class BuildOffice extends SavedData {
                 climbAndBuildScaffold(level, owner, job, worker);
                 return;
             }
-            // Walk on the ground to an accessible spot next to towerBase first.
             BlockPos approachGoal = stands(level, worker.towerBase) ? worker.towerBase : findAdjacentStand(level, worker.towerBase);
             if (approachGoal != null) {
                 if (worker.path.isEmpty() && now >= worker.nextPath) planPathTo(level, worker, approachGoal, now);
@@ -905,6 +1282,42 @@ final class BuildOffice extends SavedData {
         if (goal == null) return;
         if (worker.path.isEmpty() && now >= worker.nextPath) planPathTo(level, worker, goal, now);
         followPath(level, worker, goal);
+    }
+
+    private void moveAndBuildBridge(ServerLevel level, ServerPlayer owner, Job job, Worker worker, long now) {
+        var v = worker.villager;
+        BlockPos nextStep = null;
+        BlockPos walkTarget = worker.bridgeSteps.getFirst().above();
+        for (BlockPos b : worker.bridgeSteps) {
+            if (!level.getBlockState(b).is(GeneratedMod.SCAFFOLD.get())) {
+                nextStep = b;
+                break;
+            }
+            walkTarget = b.above();
+        }
+
+        // First walk along existing floor / placed bridge toward walkTarget.
+        double hdx = walkTarget.getX() + 0.5 - v.getX();
+        double hdz = walkTarget.getZ() + 0.5 - v.getZ();
+        if (hdx * hdx + hdz * hdz > 0.45) {
+            if (worker.path.isEmpty() && now >= worker.nextPath) planPathTo(level, worker, walkTarget, now);
+            if (!worker.path.isEmpty()) {
+                followPath(level, worker, walkTarget);
+            } else {
+                stepGrounded(level, v, walkTarget.getX() + 0.5, walkTarget.getY(), walkTarget.getZ() + 0.5);
+            }
+        }
+
+        if (nextStep != null && job.scaffolds.size() < MAX_SCAFFOLD) {
+            if (worker.scaffoldTicks > 0) {
+                worker.scaffoldTicks--;
+                return;
+            }
+            if (v.getEyePosition().distanceToSqr(nextStep.getX() + 0.5, nextStep.getY() + 0.5, nextStep.getZ() + 0.5) <= (REACH + 0.6) * (REACH + 0.6)) {
+                placeTempScaffold(level, owner, job, worker, nextStep);
+                worker.scaffoldTicks = 4;
+            }
+        }
     }
 
     private static BlockPos findAdjacentStand(ServerLevel level, BlockPos center) {
@@ -922,7 +1335,6 @@ final class BuildOffice extends SavedData {
         BlockPos topStand = worker.standing;
         BlockPos base = worker.towerBase;
 
-        // 1. Move horizontally onto the scaffold column center.
         double tx = topStand.getX() + 0.5;
         double tz = topStand.getZ() + 0.5;
         double dx = tx - v.getX();
@@ -935,7 +1347,6 @@ final class BuildOffice extends SavedData {
             v.setPos(v.getX() + sx, v.getY(), v.getZ() + sz);
         }
 
-        // 2. Find the lowest missing scaffold block in [base.y .. topStand.y - 1].
         BlockPos nextMissing = null;
         int highestSolidY = base.getY() - 1;
         for (int y = base.getY(); y < topStand.getY(); y++) {
@@ -948,7 +1359,6 @@ final class BuildOffice extends SavedData {
             }
         }
 
-        // 3. Climb along already-placed scaffolds up to highestSolidY + 1.
         double targetY = Math.min(topStand.getY(), highestSolidY + 1.0);
         if (v.getY() < targetY - 0.05) {
             v.setPos(v.getX(), Math.min(targetY, v.getY() + CLIMB), v.getZ());
@@ -956,34 +1366,42 @@ final class BuildOffice extends SavedData {
             v.setPos(v.getX(), Math.max(targetY, v.getY() - CLIMB), v.getZ());
         }
 
-        // 4. Place the next scaffold block step-by-step when in reach (like a real builder pillaring up).
         if (nextMissing != null && job.scaffolds.size() < MAX_SCAFFOLD) {
             if (worker.scaffoldTicks > 0) {
                 worker.scaffoldTicks--;
                 return;
             }
             if (v.getEyePosition().distanceToSqr(nextMissing.getX() + 0.5, nextMissing.getY() + 0.5, nextMissing.getZ() + 0.5) <= (REACH + 0.6) * (REACH + 0.6)) {
-                if (level.isLoaded(nextMissing) && free(level, nextMissing) && level.mayInteract(owner, nextMissing)) {
-                    // Lift worker onto top of the newly placed scaffold if standing inside nextMissing.
-                    if (v.getY() < nextMissing.getY() + 1.0 && Math.abs(v.getX() - tx) < 0.7 && Math.abs(v.getZ() - tz) < 0.7) {
-                        v.setPos(tx, nextMissing.getY() + 1.0, tz);
-                    }
-                    var scaffoldState = GeneratedMod.SCAFFOLD.get().defaultBlockState();
-                    if (level.setBlock(nextMissing, scaffoldState, Block.UPDATE_ALL)) {
-                        job.scaffolds.add(nextMissing.immutable());
-                        v.swing(InteractionHand.MAIN_HAND);
-                        level.playSound(null, nextMissing, scaffoldState.getSoundType().getPlaceSound(), SoundSource.BLOCKS, 0.55f, 1.0f);
-                        worker.scaffoldTicks = 4;
-                        setDirty();
-                    }
+                if (v.getY() < nextMissing.getY() + 1.0 && Math.abs(v.getX() - tx) < 0.7 && Math.abs(v.getZ() - tz) < 0.7) {
+                    v.setPos(tx, nextMissing.getY() + 1.0, tz);
+                }
+                if (placeTempScaffold(level, owner, job, worker, nextMissing)) {
+                    worker.scaffoldTicks = 4;
                 }
             }
         }
     }
 
+    private boolean placeTempScaffold(ServerLevel level, ServerPlayer owner, Job job, Worker worker, BlockPos pos) {
+        if (!level.isLoaded(pos) || !freeOrWater(level, pos) || !level.mayInteract(owner, pos)) return false;
+        BlockState prev = level.getBlockState(pos);
+        var scaffoldState = GeneratedMod.SCAFFOLD.get().defaultBlockState();
+        if (level.setBlock(pos, scaffoldState, Block.UPDATE_ALL)) {
+            BlockPos imm = pos.immutable();
+            job.scaffolds.add(imm);
+            if (!prev.getFluidState().isEmpty()) {
+                job.scaffoldOriginals.putIfAbsent(imm, prev);
+            }
+            worker.villager.swing(InteractionHand.MAIN_HAND);
+            level.playSound(null, pos, scaffoldState.getSoundType().getPlaceSound(), SoundSource.BLOCKS, 0.55f, 1.0f);
+            setDirty();
+            return true;
+        }
+        return false;
+    }
+
     private void cleanupScaffolds(ServerLevel level, Job job) {
         if (job.scaffolds.isEmpty()) return;
-        // Keep an entire vertical (x, z) scaffold column intact if any worker is nearby or targeting it.
         Set<Long> activeColumns = new HashSet<>();
         for (var worker : job.workers) {
             BlockPos wp = worker.villager.blockPosition();
@@ -994,22 +1412,20 @@ final class BuildOffice extends SavedData {
                     }
                 }
             }
-            if (worker.standing != null) {
-                activeColumns.add(BlockPos.asLong(worker.standing.getX(), 0, worker.standing.getZ()));
-            }
-            if (worker.towerBase != null) {
-                activeColumns.add(BlockPos.asLong(worker.towerBase.getX(), 0, worker.towerBase.getZ()));
-            }
+            if (worker.standing != null) activeColumns.add(BlockPos.asLong(worker.standing.getX(), 0, worker.standing.getZ()));
+            if (worker.towerBase != null) activeColumns.add(BlockPos.asLong(worker.towerBase.getX(), 0, worker.towerBase.getZ()));
+            for (var b : worker.bridgeSteps) activeColumns.add(BlockPos.asLong(b.getX(), 0, b.getZ()));
         }
 
-        var air = Blocks.AIR.defaultBlockState();
         boolean changed = false;
         for (var it = job.scaffolds.iterator(); it.hasNext();) {
             var pos = it.next();
             if (activeColumns.contains(BlockPos.asLong(pos.getX(), 0, pos.getZ()))) continue;
             if (level.isLoaded(pos) && level.getBlockState(pos).is(GeneratedMod.SCAFFOLD.get())) {
-                level.setBlock(pos, air, Block.UPDATE_ALL);
+                BlockState restore = job.scaffoldOriginals.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+                level.setBlock(pos, restore, Block.UPDATE_ALL);
             }
+            job.scaffoldOriginals.remove(pos);
             it.remove();
             changed = true;
         }
@@ -1017,16 +1433,16 @@ final class BuildOffice extends SavedData {
     }
 
     private void clearScaffolds(ServerLevel level, Job job) {
-        var air = Blocks.AIR.defaultBlockState();
         for (var pos : job.scaffolds) {
             if (level.isLoaded(pos) && level.getBlockState(pos).is(GeneratedMod.SCAFFOLD.get())) {
-                level.setBlock(pos, air, Block.UPDATE_ALL);
+                BlockState restore = job.scaffoldOriginals.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+                level.setBlock(pos, restore, Block.UPDATE_ALL);
             }
         }
         job.scaffolds.clear();
+        job.scaffoldOriginals.clear();
     }
 
-    /** Follows grounded A* waypoints; never flies horizontally across mid-air. */
     private void followPath(ServerLevel level, Worker worker, BlockPos goal) {
         var villager = worker.villager;
         if (worker.path.isEmpty()) {
@@ -1092,7 +1508,6 @@ final class BuildOffice extends SavedData {
                 bestPartial = pos;
             }
 
-            // Allow climbing up/down an existing scaffold column vertically.
             if (level.getBlockState(pos).is(GeneratedMod.SCAFFOLD.get()) || level.getBlockState(pos.below()).is(GeneratedMod.SCAFFOLD.get())) {
                 for (int dy : new int[]{1, -1}) {
                     var vert = pos.offset(0, dy, 0);
@@ -1110,9 +1525,7 @@ final class BuildOffice extends SavedData {
 
             for (var offset : STEPS) {
                 boolean diagonal = offset[0] != 0 && offset[1] != 0;
-                if (diagonal && (!open(level, pos.offset(offset[0], 0, 0)) || !open(level, pos.offset(0, 0, offset[1])))) {
-                    continue;
-                }
+                if (diagonal && (!open(level, pos.offset(offset[0], 0, 0)) || !open(level, pos.offset(0, 0, offset[1])))) continue;
                 for (int dy = 1; dy >= -1; dy--) {
                     var next = pos.offset(offset[0], dy, offset[1]);
                     if (!walkable(level, next)) continue;
@@ -1144,7 +1557,6 @@ final class BuildOffice extends SavedData {
         return stands(level, pos);
     }
 
-    /** Grounded step: moves smoothly along ground/steps/scaffolds without levitating through mid-air. */
     private static void stepGrounded(ServerLevel level, Villager villager, double tx, double ty, double tz) {
         double dx = tx - villager.getX(), dz = tz - villager.getZ(), dy = ty - villager.getY();
         double horizontal = Math.sqrt(dx * dx + dz * dz);
@@ -1154,7 +1566,6 @@ final class BuildOffice extends SavedData {
         }
         if (horizontal > 0.15) faceTowards(villager, dx, dz);
 
-        // If target is directly above/below on a scaffold column, climb vertically at CLIMB speed.
         BlockPos feet = villager.blockPosition();
         if (horizontal < 0.6 && (level.getBlockState(feet).is(GeneratedMod.SCAFFOLD.get())
                 || level.getBlockState(feet.below()).is(GeneratedMod.SCAFFOLD.get()))) {
@@ -1167,7 +1578,6 @@ final class BuildOffice extends SavedData {
         double stepZ = horizontal > 1e-4 ? dz / horizontal * Math.min(WALK, horizontal) : 0;
         var box = villager.getBoundingBox();
 
-        // Step up 1-block stairs cleanly if floor rises ahead.
         if (dy > 0.1 && !level.noCollision(box.move(stepX, 0, stepZ)) && level.noCollision(box.move(stepX, 1.05, stepZ))) {
             villager.setPos(villager.getX() + stepX, Math.min(ty, villager.getY() + 0.5), villager.getZ() + stepZ);
             return;
@@ -1211,10 +1621,11 @@ final class BuildOffice extends SavedData {
         if (current == state) return Outcome.READY;
 
         if (current.is(GeneratedMod.SCAFFOLD.get()) && job.scaffolds.remove(pos)) {
+            job.scaffoldOriginals.remove(pos);
             level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
             current = level.getBlockState(pos);
         }
-        if (!current.isAir() && !(current.canBeReplaced() && current.getFluidState().isEmpty())) {
+        if (!current.isAir() && !current.canBeReplaced()) {
             return new Outcome("occupied", false);
         }
         if (!level.getWorldBorder().isWithinBounds(pos) || !level.mayInteract(owner, pos)) {
@@ -1224,9 +1635,8 @@ final class BuildOffice extends SavedData {
             return new Outcome("support", false);
         }
         if (!level.isUnobstructed(state, pos, CollisionContext.empty())) {
-            // Check if a teammate worker is standing in this block; nudge them away instead of stalling.
             for (var other : job.workers) {
-                if (other != worker && other.villager.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(pos))) {
+                if (other != worker && other.villager.getBoundingBox().intersects(new AABB(pos))) {
                     other.standing = null;
                     other.path.clear();
                     return new Outcome("occupied_worker", false);
@@ -1236,36 +1646,14 @@ final class BuildOffice extends SavedData {
         }
 
         Item item = state.getBlock().asItem();
-        Source source = null;
-        ItemStack taken = ItemStack.EMPTY;
-        if (!owner.getAbilities().instabuild) {
-            if (job.missingUntil.getOrDefault(item, 0L) > level.getGameTime()) {
-                return new Outcome("materials", false);
-            }
-            if (job.supplyTick != level.getGameTime()) {
-                job.supplyCache.clear();
-                job.supplyTick = level.getGameTime();
-            }
-            source = job.supplyCache.get(item);
-            if (source == null) {
-                source = find(level, owner, job.origin, item);
-                if (source != null) job.supplyCache.put(item, source);
-            }
-            if (source != null) taken = source.handler.extractItem(source.slot, 1, false);
-            if (!taken.is(item)) {
-                if (source != null) {
-                    refund(owner, source, taken);
-                    job.supplyCache.remove(item);
-                }
-                job.missingUntil.put(item, level.getGameTime() + 40);
-                return new Outcome("materials", false);
-            }
-            job.missingUntil.remove(item);
+        boolean creative = owner.getAbilities().instabuild;
+        if (!creative && !worker.consumeOne(item)) {
+            return new Outcome("materials", false);
         }
 
         String reason = place(level, owner, pos, state);
         if (reason != null) {
-            if (source != null) refund(owner, source, taken);
+            if (!creative) worker.insert(new ItemStack(item, 1));
             return new Outcome(reason, false);
         }
         worker.villager.getLookControl().setLookAt(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
@@ -1306,37 +1694,12 @@ final class BuildOffice extends SavedData {
         return null;
     }
 
-    private static Source find(ServerLevel level, ServerPlayer owner, BlockPos origin, Item item) {
-        Direction[] sides = {null, Direction.UP, Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
-        for (var off : SUPPLY_OFFSETS) {
-            var pos = origin.offset(off);
-            if (!level.isLoaded(pos) || !level.mayInteract(owner, pos) || level.getBlockState(pos).isAir()) continue;
-            for (var side : sides) {
-                IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
-                if (handler == null) continue;
-                int size = handler.getSlots();
-                for (int slot = 0; slot < size; slot++) {
-                    if (handler.getStackInSlot(slot).is(item) && handler.extractItem(slot, 1, true).is(item)) {
-                        return new Source(pos, side, slot, handler);
-                    }
-                }
-            }
-        }
-        return null;
-    }
-
-    private static void refund(ServerPlayer p, Source s, ItemStack stack) {
-        if (stack.isEmpty()) return;
-        var rest = s.handler.insertItem(s.slot, stack, false);
-        if (!rest.isEmpty()) p.getInventory().placeItemBackInInventory(rest);
-    }
-
     private static int fee(int amount) {
         return (amount + 15) / 16;
     }
 
     private void finish(ServerLevel level, ServerPlayer p, UUID ownerId, Job job, String reason) {
-        clearWorkers(level, job);
+        clearWorkers(level, p, job);
         clearScaffolds(level, job);
         jobs.remove(ownerId);
         setDirty();
@@ -1380,9 +1743,7 @@ final class BuildOffice extends SavedData {
             if (n.hasUUID("Contractor")) job.contractor = n.getUUID("Contractor");
             if (n.getBoolean("HasSavedState")) {
                 job.hasSavedState = true;
-                if (n.contains("SavedNameJson", Tag.TAG_STRING)) {
-                    job.savedNameJson = n.getString("SavedNameJson");
-                }
+                if (n.contains("SavedNameJson", Tag.TAG_STRING)) job.savedNameJson = n.getString("SavedNameJson");
                 job.savedNameVisible = n.getBoolean("SavedNameVisible");
                 job.savedNoAi = n.getBoolean("SavedNoAi");
                 job.savedGravity = n.getBoolean("SavedGravity");

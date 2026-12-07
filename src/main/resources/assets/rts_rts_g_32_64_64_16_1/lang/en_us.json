@@ -96,5 +96,22 @@
   "workshop.palette.quick_empty": "Quick slot %s is empty",
   "workshop.checklist.title": "Material Checklist (%s blocks)",
   "workshop.checklist.summary": "%s blocks · %s emeralds prepaid · Check off items",
-  "workshop.checklist.given": "Received material checklist (%s item types, %s blocks). Use /workshop checklist to reissue."
+  "workshop.checklist.given": "Received material checklist (%s item types, %s blocks). Use /workshop checklist to reissue.",
+  "workshop.naming.title": "Name Builder Workshop",
+  "workshop.naming.desc": "Used as Create logistics package address",
+  "workshop.naming.hint": "e.g. Harbor Workshop",
+  "workshop.naming.confirm": "Confirm",
+  "workshop.naming.cancel": "Skip",
+  "workshop.named": "Workshop named: %s",
+  "workshop.rename.btn": "Name",
+  "workshop.tutorial.btn": "? Guide",
+  "workshop.tutorial.title": "Genesis Workshop · Visual Guide",
+  "workshop.warehouse.linked": "Warehouse: %s (click to switch/unlink)",
+  "workshop.warehouse.none": "Warehouse: None nearby (Shift+RClick to link remotely)",
+  "workshop.warehouse.pick": "Warehouse: Unlinked (%s nearby, click to connect)",
+  "workshop.warehouse.cleared": "Warehouse: Unlinked",
+  "workshop.warehouse.tip": "Place a Create Stock Ticker nearby, or Shift+RClick one with plans then Shift+RClick this workshop.",
+  "workshop.warehouse.copied": "Copied warehouse network: %s. Shift+RClick workshop to bind.",
+  "workshop.warehouse.bound": "Bound \"%s\" to warehouse %s (address matches workshop name).",
+  "workshop.warehouse.ordered": "Requested materials from warehouse for address: %s"
 }

@@ -73,6 +73,8 @@ public final class WorkshopClient {
         @SubscribeEvent static void keys(RegisterKeyMappingsEvent e) {
             for (var key:List.of(VIEW,MENU,LAYER_UP,LAYER_DOWN,RESELECT,TURN)) e.register(key);
             Wire.clientOpen=packet->Minecraft.getInstance().setScreen(new WorkshopScreen(packet));
+            Wire.clientOpenNaming=packet->Minecraft.getInstance().setScreen(new WorkshopNameScreen(packet.pos(), packet.currentName()));
+            Wire.clientOpenTutorial=packet->Minecraft.getInstance().setScreen(new TutorialScreen(Minecraft.getInstance().screen));
             Wire.clientStatus=packet->{
                 status=packet;
                 if (!packet.active()&&!packet.reason().equals("idle")&&Minecraft.getInstance().player!=null)
@@ -106,7 +108,7 @@ public final class WorkshopClient {
                     recall(hotbarSlot,mc);
                 }
             }
-            while (MENU.consumeClick()) { stopPointer(); mc.setScreen(new WorkshopScreen(new Wire.Open(0,BlockPos.ZERO,0))); }
+            while (MENU.consumeClick()) { stopPointer(); mc.setScreen(new WorkshopScreen(new Wire.Open(0,BlockPos.ZERO,0,"","",List.of()))); }
             if (flying&&mc.screen==null) {
                 while (TURN.consumeClick()) { finishStroke(); yaw=Mth.wrapDegrees(yaw+90); frameCamera=null; }
                 while (RESELECT.consumeClick()) reselect();
