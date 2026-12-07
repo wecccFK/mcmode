@@ -84,7 +84,7 @@ final class GhostRenderer {
                 if (d>DISTANCE_SQ||!level.isLoaded(p)) continue;
                 if (e.getFrustum()!=null&&!e.getFrustum().isVisible(new AABB(p).inflate(.5))) continue;
                 var expected=WorkshopClient.plan.get(p); var actual=level.getBlockState(p);
-                int kind=expected==null?ITEM:actual==expected?DONE:actual.isAir()?BLOCK:OCCUPIED;
+                int kind=expected==null?ITEM:actual==expected?DONE:(actual.isAir()||(actual.canBeReplaced()&&actual.getFluidState().isEmpty()))?BLOCK:OCCUPIED;
                 if (kind!=DONE||WorkshopClient.showDone) candidates.add(new Sample(p,kind,d));
             }
         }

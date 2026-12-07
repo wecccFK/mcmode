@@ -36,7 +36,7 @@
   "workshop.import.missing_block": "缺少蓝图所需的方块或状态，请检查模组版本。",
   "workshop.import.empty": "蓝图中没有可投影的方块。",
   "workshop.contract.progress": "施工进度 %s / %s 格 · 预留 %s 绿宝石",
-  "workshop.preview.progress": "投影完成 %s / %s 格 · 预计 %s 绿宝石",
+  "workshop.preview.progress": "投影完成 %s / %s 格 · 开工预付 %s 绿宝石（停工退余）",
   "workshop.hire_tip": "拿着工匠手图右键村民或施工工坊，即可委托。",
   "workshop.hire_materials": "请先把材料放进起点 8 格内的容器。",
   "workshop.drag": "拖入 .nbt / .litematic / .schem 文件导入投影",
@@ -93,5 +93,8 @@
   "workshop.palette.quick_pinned": "已钉进快捷栏第 %s 格",
   "workshop.palette.quick_cleared": "已清空快捷栏第 %s 格",
   "workshop.palette.quick_full": "快捷栏满了，先右键清掉一格",
-  "workshop.palette.quick_empty": "快捷栏第 %s 格是空的"
+  "workshop.palette.quick_empty": "快捷栏第 %s 格是空的",
+  "workshop.checklist.title": "施工材料清单（%s 格）",
+  "workshop.checklist.summary": "共 %s 格 · 已预付 %s 绿宝石 · 可勾选备料",
+  "workshop.checklist.given": "已拿到施工材料清单（共 %s 种材料，合计 %s 格），随时可用 /workshop checklist 补领。"
 }

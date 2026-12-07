@@ -163,6 +163,7 @@ public final class WorkshopClient {
         if (!flying||mc.screen!=null||e.getAction()!=GLFW_PRESS) return;
         int digit=e.getKey()-GLFW_KEY_1;
         if (digit>=0&&digit<9&&mc.player!=null) {
+            mc.player.getInventory().selected=digit;
             hotbarSlot=digit;
             recall(digit,mc);
             return;
@@ -197,7 +198,8 @@ public final class WorkshopClient {
             if (button==pointerButton) {
                 var p=target();
                 if (selecting&&button==GLFW_MOUSE_BUTTON_LEFT) {
-                    if (selectStart!=null&&p!=null&&!selectStart.equals(p)) setArea(selectStart,p);
+                    if (selectStart!=null&&p!=null) setArea(selectStart,p);
+                    else first=null;
                 } else if (!selecting) paintTo(p);
                 finishStroke();
             }

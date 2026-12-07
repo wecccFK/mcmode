@@ -36,7 +36,7 @@
   "workshop.import.missing_block": "A required block or state is missing. Check mod versions.",
   "workshop.import.empty": "The file has no blocks to project.",
   "workshop.contract.progress": "Contract %s / %s · %s emeralds reserved",
-  "workshop.preview.progress": "Projection %s / %s · est. %s emeralds",
+  "workshop.preview.progress": "Projection %s / %s · Prepay %s emeralds (refunds unused)",
   "workshop.hire_tip": "Use the Architect's Plans on a workshop or villager to hire.",
   "workshop.hire_materials": "Stock containers within 8 blocks of the supply point.",
   "workshop.drag": "Drop an .nbt, .litematic or .schem file here",
@@ -93,5 +93,8 @@
   "workshop.palette.quick_pinned": "Pinned to quick slot %s",
   "workshop.palette.quick_cleared": "Cleared quick slot %s",
   "workshop.palette.quick_full": "Quick bar is full. Right-click a slot to clear it.",
-  "workshop.palette.quick_empty": "Quick slot %s is empty"
+  "workshop.palette.quick_empty": "Quick slot %s is empty",
+  "workshop.checklist.title": "Material Checklist (%s blocks)",
+  "workshop.checklist.summary": "%s blocks · %s emeralds prepaid · Check off items",
+  "workshop.checklist.given": "Received material checklist (%s item types, %s blocks). Use /workshop checklist to reissue."
 }
